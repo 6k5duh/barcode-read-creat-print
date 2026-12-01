@@ -85,12 +85,15 @@ final class FrontLabel {
         }
         page.append("f Q\n");
         double tx=leftHand?2.3:16.6;
-        text(page,date,tx,5.9,3.7);
-        text(page,identifier,tx,9.7,3.7);
-        text(page,direction,tx,13.4,3.7);
-        text(page,color,tx+13,13.4,3.7);
-        double size=Math.min(thermal?5.0:7.2,36/(0.6*serial.length()));
-        text(page,serial,(WIDTH_MM-0.6*size*serial.length())/2,20.8,size);
+        double detailSize=3.25;
+        text(page,date,tx,5.8,detailSize);
+        text(page,identifier,tx,9.1,detailSize);
+        text(page,direction,tx,12.4,detailSize);
+        text(page,color,tx+11.5,12.4,detailSize);
+        // Align the main code with the details and keep longer serials inside that column.
+        double columnEnd=leftHand?x0-1.0:WIDTH_MM-2.0;
+        double size=Math.min(8.8,(columnEnd-tx)/(0.6*serial.length()));
+        text(page,serial,tx,thermal?20.5:21.0,size);
         page.append("Q\n");
         String stream=page.toString();
         String[] objects={
