@@ -85,11 +85,13 @@ final class FrontLabel {
         }
         page.append("f Q\n");
         double tx=leftHand?2.3:16.6;
-        double detailSize=1.625;
-        text(page,date,tx,5.8,detailSize);
-        text(page,identifier,tx,9.1,detailSize);
-        text(page,direction,tx,12.4,detailSize);
-        text(page,color,tx+11.5,12.4,detailSize);
+        double detailSize=1.625+3*25.4/72; // PDF user space is in millimetres.
+        double firstBaseline=y0+0.62*detailSize; // Courier Bold numeral height above the baseline.
+        double lineSpacing=detailSize*1.18;
+        text(page,date,tx,firstBaseline,detailSize);
+        text(page,identifier,tx,firstBaseline+lineSpacing,detailSize);
+        text(page,direction,tx,firstBaseline+2*lineSpacing,detailSize);
+        text(page,color,tx+11.5,firstBaseline+2*lineSpacing,detailSize);
         // Align the main code with the details and keep longer serials inside that column.
         double columnEnd=leftHand?x0-1.0:WIDTH_MM-2.0;
         double size=Math.min(8.8,(columnEnd-tx)/(0.6*serial.length()));
