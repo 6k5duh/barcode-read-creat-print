@@ -101,6 +101,8 @@ public class MainActivity extends Activity {
         if(!result.isEmpty()){
             add(body,label("읽은 결과 · "+resultType,18,INK,true),30);
             TextView value=label(result.replace((char)29,'␝').replace((char)30,'␞').replace((char)4,'␄'),19,INK,false); value.setTextIsSelectable(true); add(body,value,12);
+            QrLink link=QrLink.from(resultType,result);
+            if(link!=null)add(body,button(link.label,true,v->link.open(this)),12);
             add(body,button("전면 라벨 출력 · PT-D600",true,v->printFrontLabel()),12);
             add(body,button("전면 바코드 제작",true,v->frontLabelDialog()),12);
             int match=-1;

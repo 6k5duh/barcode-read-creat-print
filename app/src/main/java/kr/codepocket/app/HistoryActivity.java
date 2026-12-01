@@ -46,9 +46,13 @@ public class HistoryActivity extends Activity {
             };
             list.setAdapter(adapter);
             list.setOnItemClickListener((p,v,pos,id)->{
-                Entry detail = new Entry(true); detail.bind((Cursor)adapter.getItem(pos));
+                Cursor row=(Cursor)adapter.getItem(pos);
+                Entry detail = new Entry(true); detail.bind(row);
                 ScrollView scroll=new ScrollView(this); scroll.addView(detail);
-                new AlertDialog.Builder(this).setTitle("스캔 상세").setView(scroll).setPositiveButton("닫기",null).show();
+                AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("스캔 상세").setView(scroll).setPositiveButton("닫기",null);
+                QrLink link=QrLink.from(row.getString(2),row.getString(3));
+                if(link!=null)dialog.setNeutralButton(link.label,(d,w)->link.open(this));
+                dialog.show();
             });
         } catch(android.database.SQLException e){empty.setText("기록을 불러오지 못했습니다.");}
     }
