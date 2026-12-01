@@ -85,7 +85,7 @@ final class FrontLabel {
         }
         page.append("f Q\n");
         double tx=leftHand?2.3:16.6;
-        double detailSize=3.25;
+        double detailSize=1.625;
         text(page,date,tx,5.8,detailSize);
         text(page,identifier,tx,9.1,detailSize);
         text(page,direction,tx,12.4,detailSize);
