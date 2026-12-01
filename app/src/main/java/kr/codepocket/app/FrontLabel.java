@@ -1,0 +1,114 @@
+package kr.codepocket.app;
+
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.WriterException;
+import com.google.zxing.common.BitMatrix;
+import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
+import java.time.LocalDate;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+
+/** One-page, vector tape label. Layout coordinates use millimetres from the top left. */
+final class FrontLabel {
+    static final int WIDTH_MM = 41, HEIGHT_MM = 24;
+    final String serial, date, identifier, direction, color;
+    final boolean leftHand;
+    private final String payload;
+
+    FrontLabel(String raw) {
+        payload = raw;
+        String prefix = "[)>\03606\035";
+        if (!raw.startsWith(prefix) || !raw.endsWith("\036\004"))
+            throw new IllegalArgumentException("형식 06 부품 라벨의 전체 원문이 필요합니다.");
+        Map<Character,String> fields = new HashMap<>();
+        for (String field : raw.substring(prefix.length(), raw.length()-2).split("\035")) {
+            if (field.isEmpty()) continue;
+            char key = field.charAt(0);
+            if ("PSTC".indexOf(key) >= 0 && fields.put(key, field.substring(1)) != null)
+                throw new IllegalArgumentException("중복된 필드가 있습니다: " + key);
+        }
+        String part = fields.getOrDefault('P',"");
+        String trace = fields.getOrDefault('T',"");
+        serial = fields.getOrDefault('S',"");
+        if (!part.matches("[A-Z0-9]{7,}") || !trace.matches("[0-9]{6}.*[A-Za-z0-9]{9}") || !serial.matches("[A-Za-z0-9._/-]{1,16}"))
+            throw new IllegalArgumentException("P(품번), T(날짜·식별값), S(전면 표기)를 확인해 주세요.");
+        char axle = part.charAt(1), side = part.charAt(4);
+        if ((axle!='2' && axle!='3') || (side!='1' && side!='2'))
+            throw new IllegalArgumentException("품번의 앞뒤 또는 좌우 위치를 판정할 수 없습니다.");
+        String end = axle=='2' ? "F" : "R";
+        leftHand = side=='1';
+        String hand = leftHand ? "L" : "R";
+        if (fields.containsKey('C') && !fields.get('C').equals(end + hand + part))
+            throw new IllegalArgumentException("P값과 C값의 품번 또는 방향이 일치하지 않습니다.");
+        direction = end + "/" + hand + "H";
+        color = part.substring(part.length()-2);
+        date = "20" + trace.substring(0,6);
+        try { LocalDate.parse(date, java.time.format.DateTimeFormatter.BASIC_ISO_DATE); }
+        catch (DateTimeException e) { throw new IllegalArgumentException("T값의 날짜를 확인해 주세요."); }
+        identifier = trace.substring(trace.length()-9);
+    }
+
+    private static String format(String pattern, Object... args) {
+        return String.format(Locale.ROOT,pattern,args);
+    }
+
+    private static void text(StringBuilder page,String value,double x,double baseline,double size){
+        // All displayed fields have been restricted to PDF-safe ASCII.
+        page.append(format("BT /F1 %.3f Tf 1 0 0 1 %.3f %.3f Tm (%s) Tj ET\n",
+            size,x,HEIGHT_MM-baseline,value));
+    }
+
+    byte[] pdf() throws WriterException { return pdf(false); }
+
+    byte[] pdf(boolean thermal) throws WriterException {
+        BitMatrix matrix = Symbol.create(payload,BarcodeFormat.DATA_MATRIX).modules;
+        StringBuilder page = new StringBuilder();
+        page.append("q\n2.83464567 0 0 2.83464567 0 0 cm\n0 g\n");
+        // Keep the thermal dots square and leave blank tape around the finder pattern.
+        double dot = 25.4/180;
+        int dotsPerModule = (int)(13.8/(dot*Math.max(matrix.getWidth(),matrix.getHeight())));
+        if(dotsPerModule < 2) throw new IllegalArgumentException("24 mm 라벨에 선명하게 인쇄하기에는 원문이 너무 깁니다.");
+        double module = dotsPerModule*dot;
+        double x0 = Math.round(((leftHand?32.2:8.8)-matrix.getWidth()*module/2)/dot)*dot;
+        double y0 = Math.round((9.0-matrix.getHeight()*module/2)/dot)*dot;
+        if(thermal)y0=Math.max(y0,26*dot);
+        page.append(format("q %.6f 0 0 %.6f %.5f %.5f cm\n",module,module,x0,HEIGHT_MM-y0-matrix.getHeight()*module));
+        for (int y=0;y<matrix.getHeight();y++){
+            for (int x=0;x<matrix.getWidth();){
+                if(!matrix.get(x,y)){x++;continue;}
+                int start=x++;
+                while(x<matrix.getWidth() && matrix.get(x,y)) x++;
+                page.append(start).append(' ').append(matrix.getHeight()-1-y).append(' ').append(x-start).append(" 1 re\n");
+            }
+        }
+        page.append("f Q\n");
+        double tx=leftHand?2.3:16.6;
+        text(page,date,tx,5.9,3.7);
+        text(page,identifier,tx,9.7,3.7);
+        text(page,direction,tx,13.4,3.7);
+        text(page,color,tx+13,13.4,3.7);
+        double size=Math.min(thermal?5.0:7.2,36/(0.6*serial.length()));
+        text(page,serial,(WIDTH_MM-0.6*size*serial.length())/2,20.8,size);
+        page.append("Q\n");
+        String stream=page.toString();
+        String[] objects={
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            format("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.6f %.6f] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",WIDTH_MM*72/25.4,HEIGHT_MM*72/25.4),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>",
+            "<< /Length "+stream.length()+" >>\nstream\n"+stream+"endstream"
+        };
+        StringBuilder pdf=new StringBuilder("%PDF-1.4\n");
+        int[] offsets=new int[objects.length];
+        for(int i=0;i<objects.length;i++){
+            offsets[i]=pdf.length(); pdf.append(i+1).append(" 0 obj\n").append(objects[i]).append("\nendobj\n");
+        }
+        int xref=pdf.length();
+        pdf.append("xref\n0 6\n0000000000 65535 f \n");
+        for(int offset:offsets)pdf.append(format("%010d 00000 n \n",offset));
+        pdf.append("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n").append(xref).append("\n%%EOF\n");
+        return pdf.toString().getBytes(StandardCharsets.US_ASCII);
+    }
+}
