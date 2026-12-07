@@ -11,7 +11,7 @@ import com.google.zxing.*;
 import java.util.concurrent.*;
 
 @SuppressWarnings("deprecation")
-public class ScanActivity extends Activity implements TextureView.SurfaceTextureListener {
+public class ScanActivity extends ThemedActivity implements TextureView.SurfaceTextureListener {
     private final ExecutorService decoder=Executors.newSingleThreadExecutor();
     private final ScanDecoder scanner=new ScanDecoder();
     private boolean matrixOnly;
@@ -26,13 +26,13 @@ public class ScanActivity extends Activity implements TextureView.SurfaceTexture
         super.onCreate(state);
         matrixOnly=getIntent().getBooleanExtra("matrixOnly",false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setBackgroundColor(0xff183d34);
-        TextView title=new TextView(this); title.setText(matrixOnly?"Data Matrix 전용 스캔":"Data Matrix 우선 스캔"); title.setTextColor(-1); title.setTextSize(22);
+        LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setBackgroundColor(paper);
+        TextView title=new TextView(this); title.setText(matrixOnly?"Data Matrix 전용 스캔":"Data Matrix 우선 스캔"); title.setTextColor(ink); title.setTextSize(22);
         int pad=(int)(20*getResources().getDisplayMetrics().density);
         title.setPadding(pad,pad,pad,pad); root.addView(title);
         preview=new TextureView(this); preview.setSurfaceTextureListener(this);
         root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
-        TextView hint=new TextView(this); hint.setText("코드 전체를 화면 중앙에 맞춰 주세요."); hint.setTextColor(-1);hint.setTextSize(16);
+        TextView hint=new TextView(this); hint.setText("코드 전체를 화면 중앙에 맞춰 주세요."); hint.setTextColor(ink);hint.setTextSize(16);
         hint.setPadding(pad,pad,pad,pad);root.addView(hint);
         Button close=new Button(this); close.setText("닫기");close.setOnClickListener(v->finish());root.addView(close);setContentView(root);
     }

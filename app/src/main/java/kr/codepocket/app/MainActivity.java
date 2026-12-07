@@ -15,8 +15,7 @@ import android.widget.*;
 import com.google.zxing.*;
 import java.io.*;
 
-public class MainActivity extends Activity {
-    private static final int INK=0xff183d34, PAPER=0xfffafaf4, LIME=0xffd9ed9e, MUTED=0xff51655d;
+public class MainActivity extends ThemedActivity {
     private static final String[] FORMATS={"QR 코드","Code 128","EAN-13","Data Matrix","Code 39",Extended39.NAME};
     private static final BarcodeFormat[] TYPES={BarcodeFormat.QR_CODE,BarcodeFormat.CODE_128,BarcodeFormat.EAN_13,BarcodeFormat.DATA_MATRIX,BarcodeFormat.CODE_39};
     private static final int FULL_39=5;
@@ -39,8 +38,6 @@ public class MainActivity extends Activity {
             resultType=state.getString("type","");
             exportWidth=state.getInt("width"); exportHeight=state.getInt("height"); imageFormat=state.getInt("imageFormat"); labelExportFormat=state.getInt("labelFormat");
         }
-        getWindow().setStatusBarColor(PAPER); getWindow().setNavigationBarColor(INK);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         screen();
     }
     private void capture(){
@@ -62,8 +59,8 @@ public class MainActivity extends Activity {
         return t;
     }
     private Button button(String s,boolean primary,View.OnClickListener click){
-        Button b=new Button(this); b.setText(s); b.setTextSize(16); b.setTextColor(primary?PAPER:INK);
-        b.setBackground(shape(primary?INK:LIME,14)); b.setMinHeight(dp(50)); b.setOnClickListener(click); return b;
+        Button b=new Button(this); b.setText(s); b.setTextSize(16); b.setTextColor(primary?paper:ink);
+        b.setBackground(shape(primary?ink:secondaryButton,14)); b.setMinHeight(dp(50)); b.setOnClickListener(click); return b;
     }
     private void add(LinearLayout p,View v,int gap){
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2); lp.topMargin=dp(gap); p.addView(v,lp);
@@ -73,10 +70,14 @@ public class MainActivity extends Activity {
     }
     private void screen(){
         input=null;
-        ScrollView scroll=new ScrollView(this); scroll.setBackgroundColor(PAPER);
+        ScrollView scroll=new ScrollView(this); scroll.setBackgroundColor(paper);
         body=new LinearLayout(this); body.setOrientation(1); body.setPadding(dp(24),dp(24),dp(24),dp(32));
         body.setFocusableInTouchMode(true); scroll.addView(body); setContentView(scroll);
-        add(body,label("코드포켓",30,INK,true),0);
+        LinearLayout header=new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(label("코드포켓",30,ink,true),new LinearLayout.LayoutParams(0,-2,1));
+        header.addView(button("화면 모드",false,v->chooseTheme()));
+        add(body,header,0);
         LinearLayout tabs=new LinearLayout(this); add(body,tabs,22);
         for(int i=0;i<2;i++){
             final boolean create=i==1;
@@ -87,8 +88,8 @@ public class MainActivity extends Activity {
         if(creating)generator(); else reader();
     }
     private void reader(){
-        add(body,label("카메라로 읽기",24,INK,true),32);
-        add(body,label("QR 코드나 바코드 전체가 화면에 들어오도록 맞춰 주세요.",16,MUTED,false),8);
+        add(body,label("카메라로 읽기",24,ink,true),32);
+        add(body,label("QR 코드나 바코드 전체가 화면에 들어오도록 맞춰 주세요.",16,muted,false),8);
         Switch only=new Switch(this);
         only.setText("Data Matrix만 읽기");
         only.setChecked(getPreferences(MODE_PRIVATE).getBoolean("matrixOnly",false));
@@ -104,8 +105,8 @@ public class MainActivity extends Activity {
         }),20);
         add(body,button("스캔 기록",false,v->startActivity(new Intent(this,HistoryActivity.class))),10);
         if(!result.isEmpty()){
-            add(body,label("읽은 결과 · "+resultType,18,INK,true),30);
-            TextView value=label(result.replace((char)29,'␝').replace((char)30,'␞').replace((char)4,'␄'),19,INK,false); value.setTextIsSelectable(true); add(body,value,12);
+            add(body,label("읽은 결과 · "+resultType,18,ink,true),30);
+            TextView value=label(result.replace((char)29,'␝').replace((char)30,'␞').replace((char)4,'␄'),19,ink,false); value.setTextIsSelectable(true); add(body,value,12);
             QrLink link=QrLink.from(resultType,result);
             if(link!=null)add(body,button(link.label,true,v->link.open(this)),12);
             add(body,button("전면 라벨 출력 · PT-D600",true,v->printFrontLabel()),12);
@@ -171,8 +172,8 @@ public class MainActivity extends Activity {
             LinearLayout panel=new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(16),dp(10),dp(16),0);
             ImageView view=new ImageView(this); view.setAdjustViewBounds(true); view.setImageBitmap(preview);
             view.setContentDescription(front.serial+" "+front.direction+" "+front.color); add(panel,view,0);
-            add(panel,label("테이프 폭 24 mm · 길이 41 mm",16,INK,true),10);
-            add(panel,label("실물 크기로 인쇄하려면 PDF를 선택하고 배율을 100%로 설정하세요.",14,MUTED,false),4);
+            add(panel,label("테이프 폭 24 mm · 길이 41 mm",16,ink,true),10);
+            add(panel,label("실물 크기로 인쇄하려면 PDF를 선택하고 배율을 100%로 설정하세요.",14,muted,false),4);
             Spinner files=new Spinner(this);
             String[] types={"PDF (실물 크기)","PNG","JPG"};
             files.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,types));
@@ -218,10 +219,10 @@ public class MainActivity extends Activity {
         }
     }
     private void generator(){
-        add(body,label("코드 형식",17,INK,true),26);
+        add(body,label("코드 형식",17,ink,true),26);
         spinner=new Spinner(this); ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,FORMATS);
         spinner.setAdapter(a); spinner.setSelection(selected); spinner.setMinimumHeight(dp(48)); add(body,spinner,2);
-        add(body,label("내용",17,INK,true),12); input=new EditText(this);
+        add(body,label("내용",17,ink,true),12); input=new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setHint("텍스트, 주소 또는 숫자 입력"); input.setText(draft); input.setMaxLines(5);
         input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(8192)});
@@ -238,7 +239,7 @@ public class MainActivity extends Activity {
         }),14);
         if(!generated.isEmpty()){
             if(symbol==null)try{symbol=makeSymbol(generated,rendered);}catch(Exception e){return;}
-            add(body,label("생성 결과 · "+FORMATS[rendered],18,INK,true),26);
+            add(body,label("생성 결과 · "+FORMATS[rendered],18,ink,true),26);
             ImageView preview=new ImageView(this); preview.setImageBitmap(draw(symbol,Math.max(symbol.minWidth(),symbol.linear?1200:768),symbol.linear?320:768,caption())); preview.setAdjustViewBounds(true);
             preview.setMaxHeight(dp(symbol.linear?160:300)); preview.setContentDescription("생성된 "+FORMATS[rendered]); add(body,preview,12);
             if(is39(rendered)){
@@ -287,7 +288,7 @@ public class MainActivity extends Activity {
         LinearLayout panel=new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(24),0,dp(24),0);
         int minimum=D600Raster.minLength(symbol);
         EditText length=dimension(panel,"라벨 길이 (mm)",Math.max(minimum,getPreferences(MODE_PRIVATE).getInt("printLength",41)));
-        add(panel,label("24 mm 테이프 · "+minimum+"~999 mm",14,MUTED,false),4);
+        add(panel,label("24 mm 테이프 · "+minimum+"~999 mm",14,muted,false),4);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(FORMATS[rendered]+" 출력").setView(panel)
             .setNegativeButton("취소",null).setPositiveButton("출력",null).create();
         dialog.show();
@@ -348,7 +349,7 @@ public class MainActivity extends Activity {
     }
 
     private EditText dimension(LinearLayout panel,String name,int value){
-        add(panel,label(name,16,INK,true),12);
+        add(panel,label(name,16,ink,true),12);
         EditText field=new EditText(this); field.setInputType(InputType.TYPE_CLASS_NUMBER);
         field.setSingleLine(); field.setText(Integer.toString(value)); field.setSelectAllOnFocus(true);
         field.setContentDescription(name); add(panel,field,0);

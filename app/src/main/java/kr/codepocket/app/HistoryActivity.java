@@ -14,7 +14,7 @@ import android.widget.*;
 import java.text.DateFormat;
 import java.util.Date;
 
-public class HistoryActivity extends Activity {
+public class HistoryActivity extends ThemedActivity {
     private final java.util.Set<Long> selected=new java.util.HashSet<>();
     private Button delete;
     private ScanHistory history;
@@ -27,11 +27,11 @@ public class HistoryActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16),dp(12),dp(16),0);
-        root.setBackgroundColor(0xfffafaf4);
+        root.setBackgroundColor(paper);
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(this);
-        title.setText("스캔 기록"); title.setTextSize(25); title.setTextColor(0xff183d34);
+        title.setText("스캔 기록"); title.setTextSize(25); title.setTextColor(ink);
         bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         if(state!=null && state.getLongArray("selection")!=null)
             for(long id:state.getLongArray("selection"))selected.add(id);
@@ -102,9 +102,9 @@ public class HistoryActivity extends Activity {
             LinearLayout info=new LinearLayout(getContext()); info.setOrientation(VERTICAL);
             info.setPadding(dp(10),0,dp(6),0);
             addView(info,detail?new LayoutParams(-1,-2):new LayoutParams(0,-2,1));
-            format=new TextView(getContext()); format.setTextColor(0xff183d34); format.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+            format=new TextView(getContext()); format.setTextColor(ink); format.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
             time=new TextView(getContext()); time.setTextSize(12);
-            value=new TextView(getContext()); value.setTextSize(16); value.setTextColor(0xff183d34);
+            value=new TextView(getContext()); value.setTextSize(16); value.setTextColor(ink);
             if(detail)value.setTextIsSelectable(true);
             else {value.setMaxLines(2); value.setEllipsize(TextUtils.TruncateAt.END);}
             info.addView(format); info.addView(time); info.addView(value);
