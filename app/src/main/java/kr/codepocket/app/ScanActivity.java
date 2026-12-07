@@ -91,9 +91,14 @@ public class ScanActivity extends Activity implements TextureView.SurfaceTexture
                 runOnUiThread(()->{
                     if(current!=camera||isFinishing())return;
                     if(result==null){nextFrame();return;}
-                    setResult(RESULT_OK,new Intent().putExtra("value",result.getText())
+                    String value=result.getText(),format=result.getBarcodeFormat().toString();
+                    if(result.getBarcodeFormat()==BarcodeFormat.CODE_39 && getIntent().getBooleanExtra("extended39",false)){
+                        String decoded=Extended39.decode(value);
+                        if(decoded!=null){value=decoded;format=Extended39.SCAN_FORMAT;}
+                    }
+                    setResult(RESULT_OK,new Intent().putExtra("value",value)
                         .putExtra("image",picture).putExtra("time",System.currentTimeMillis())
-                        .putExtra("format",result.getBarcodeFormat().toString()));finish();
+                        .putExtra("format",format));finish();
                 });
             });
         });

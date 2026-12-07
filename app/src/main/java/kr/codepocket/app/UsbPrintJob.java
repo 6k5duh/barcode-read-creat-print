@@ -109,7 +109,7 @@ final class UsbPrintJob {
 
     private static void write(UsbDeviceConnection c,UsbEndpoint out,byte[] data)throws IOException {
         for(int pos=0;pos<data.length;){
-            int n=c.bulkTransfer(out,data,pos,data.length-pos,5000);
+            int n=c.bulkTransfer(out,data,pos,Math.min(16384,data.length-pos),5000);
             if(n<=0)throw new IOException("USB 전송이 중단됐습니다. 다시 누르기 전에 출력물을 확인해 주세요.");
             pos+=n;
         }

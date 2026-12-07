@@ -15,6 +15,8 @@ import java.text.DateFormat;
 import java.util.Date;
 
 public class HistoryActivity extends Activity {
+    private final java.util.Set<Long> selected=new java.util.HashSet<>();
+    private Button delete;
     private ScanHistory history;
     private CursorAdapter adapter;
     private final DateFormat clock = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM);
@@ -31,6 +33,9 @@ public class HistoryActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("스캔 기록"); title.setTextSize(25); title.setTextColor(0xff183d34);
         bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        if(state!=null && state.getLongArray("selection")!=null)
+            for(long id:state.getLongArray("selection"))selected.add(id);
+        delete=new Button(this); delete.setOnClickListener(v->confirmDelete()); updateDelete(); bar.addView(delete);
         Button close = new Button(this);
         close.setText("닫기"); close.setOnClickListener(v->finish()); bar.addView(close);
         root.addView(bar);
@@ -57,13 +62,40 @@ public class HistoryActivity extends Activity {
         } catch(android.database.SQLException e){empty.setText("기록을 불러오지 못했습니다.");}
     }
 
+    private void updateDelete(){
+        delete.setEnabled(!selected.isEmpty());
+        delete.setText(selected.isEmpty()?"선택 삭제":"삭제 ("+selected.size()+")");
+    }
+
+    private void confirmDelete(){
+        new AlertDialog.Builder(this).setTitle("선택한 기록 "+selected.size()+"개를 삭제할까요?")
+            .setNegativeButton("취소",null).setPositiveButton("삭제",(dialog,which)->{
+                try{
+                    history.deleteSelected(selected);
+                    selected.clear(); updateDelete();
+                    adapter.changeCursor(history.newestFirst());
+                }catch(android.database.SQLException e){Toast.makeText(this,"기록을 삭제하지 못했습니다.",Toast.LENGTH_LONG).show();}
+            }).show();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state){
+        super.onSaveInstanceState(state);
+        long[] ids=new long[selected.size()]; int i=0;
+        for(long id:selected)ids[i++]=id;
+        state.putLongArray("selection",ids);
+    }
+
     private final class Entry extends LinearLayout {
+        CheckBox check;
         final ImageView picture;
         final TextView format,time,value;
         Entry(boolean detail) {
             super(HistoryActivity.this);
             setOrientation(detail?VERTICAL:HORIZONTAL); setGravity(Gravity.CENTER_VERTICAL);
             setPadding(dp(6),dp(12),dp(6),dp(12));
+            if(!detail){
+                check=new CheckBox(getContext()); check.setFocusable(false); addView(check);
+            }
             picture=new ImageView(getContext()); picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
             picture.setContentDescription("스캔한 바코드");
             addView(picture,new LayoutParams(detail?-1:dp(88),dp(detail?208:84)));
@@ -80,6 +112,16 @@ public class HistoryActivity extends Activity {
 
         void bind(Cursor row) {
             String type=row.getString(2).replace('_',' ');
+            if(check!=null){
+                long id=row.getLong(0);
+                check.setOnCheckedChangeListener(null);
+                check.setChecked(selected.contains(id));
+                check.setContentDescription(type+" 기록 선택");
+                check.setOnCheckedChangeListener((v,on)->{
+                    if(on)selected.add(id); else selected.remove(id);
+                    updateDelete();
+                });
+            }
             format.setText(type);
             time.setText(clock.format(new Date(row.getLong(1))));
             value.setText(row.getString(3).replace((char)29,'␝').replace((char)30,'␞').replace((char)4,'␄'));

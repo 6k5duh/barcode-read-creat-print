@@ -17,8 +17,9 @@ import java.io.*;
 
 public class MainActivity extends Activity {
     private static final int INK=0xff183d34, PAPER=0xfffafaf4, LIME=0xffd9ed9e, MUTED=0xff51655d;
-    private static final String[] FORMATS={"QR 코드","Code 128","EAN-13","Data Matrix","Code 39"};
+    private static final String[] FORMATS={"QR 코드","Code 128","EAN-13","Data Matrix","Code 39",Extended39.NAME};
     private static final BarcodeFormat[] TYPES={BarcodeFormat.QR_CODE,BarcodeFormat.CODE_128,BarcodeFormat.EAN_13,BarcodeFormat.DATA_MATRIX,BarcodeFormat.CODE_39};
+    private static final int FULL_39=5;
     private LinearLayout body;
     private EditText input;
     private Spinner spinner;
@@ -93,6 +94,10 @@ public class MainActivity extends Activity {
         only.setChecked(getPreferences(MODE_PRIVATE).getBoolean("matrixOnly",false));
         only.setOnCheckedChangeListener((v,checked)->getPreferences(MODE_PRIVATE).edit().putBoolean("matrixOnly",checked).apply());
         add(body,only,12);
+        Switch extended=new Switch(this); extended.setText("Code 39를 Full ASCII로 해석");
+        extended.setChecked(getPreferences(MODE_PRIVATE).getBoolean("extended39",false));
+        extended.setOnCheckedChangeListener((v,checked)->getPreferences(MODE_PRIVATE).edit().putBoolean("extended39",checked).apply());
+        add(body,extended,4);
         add(body,button("스캔 시작",true,v->{
             if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)scan();
             else requestPermissions(new String[]{Manifest.permission.CAMERA},10);
@@ -107,6 +112,7 @@ public class MainActivity extends Activity {
             add(body,button("전면 바코드 제작",true,v->frontLabelDialog()),12);
             int match=-1;
             for(int i=0;i<TYPES.length;i++) if(TYPES[i].name().equals(resultType)) match=i;
+            if(Extended39.SCAN_FORMAT.equals(resultType))match=FULL_39;
             final int target=Math.max(0,match);
             add(body,button(match<0?"읽은 값으로 QR 코드 만들기":"같은 형식으로 다시 만들기",true,v->{
                 creating=true; draft=result; selected=target;
@@ -204,7 +210,7 @@ public class MainActivity extends Activity {
         },"front-label-export").start();
     }
 
-    private void scan(){startActivityForResult(new Intent(this,ScanActivity.class).putExtra("matrixOnly",getPreferences(MODE_PRIVATE).getBoolean("matrixOnly",false)),11);}
+    private void scan(){startActivityForResult(new Intent(this,ScanActivity.class).putExtra("extended39",getPreferences(MODE_PRIVATE).getBoolean("extended39",false)).putExtra("matrixOnly",getPreferences(MODE_PRIVATE).getBoolean("matrixOnly",false)),11);}
     @Override public void onRequestPermissionsResult(int id,String[] permissions,int[] grants){
         super.onRequestPermissionsResult(id,permissions,grants);
         if(id==10 && grants.length>0){
@@ -231,12 +237,80 @@ public class MainActivity extends Activity {
             }
         }),14);
         if(!generated.isEmpty()){
-            if(symbol==null)try{symbol=Symbol.create(generated,TYPES[rendered]);}catch(Exception e){return;}
+            if(symbol==null)try{symbol=makeSymbol(generated,rendered);}catch(Exception e){return;}
             add(body,label("생성 결과 · "+FORMATS[rendered],18,INK,true),26);
-            ImageView preview=new ImageView(this); preview.setImageBitmap(draw(symbol,Math.max(symbol.minWidth(),symbol.linear?1200:768),symbol.linear?320:768)); preview.setAdjustViewBounds(true);
+            ImageView preview=new ImageView(this); preview.setImageBitmap(draw(symbol,Math.max(symbol.minWidth(),symbol.linear?1200:768),symbol.linear?320:768,caption())); preview.setAdjustViewBounds(true);
             preview.setMaxHeight(dp(symbol.linear?160:300)); preview.setContentDescription("생성된 "+FORMATS[rendered]); add(body,preview,12);
+            if(is39(rendered)){
+                CheckBox show=new CheckBox(this); show.setText("하단에 텍스트 표시");
+                show.setChecked(getPreferences(MODE_PRIVATE).getBoolean("caption39",false));
+                show.setOnCheckedChangeListener((v,on)->{
+                    capture();getPreferences(MODE_PRIVATE).edit().putBoolean("caption39",on).apply();screen();
+                });
+                add(body,show,8);
+            }
+            add(body,button("PT-D600 출력 · 길이 설정",true,v->printGeneratedDialog()),12);
             add(body,button("이미지 저장",false,v->exportDialog()),12);
         }
+    }
+
+    private static boolean is39(int index){return index==4 || index==FULL_39;}
+
+    private static Symbol makeSymbol(String content,int index)throws WriterException{
+        if(index==FULL_39)return Symbol.create(Extended39.encode(content),BarcodeFormat.CODE_39);
+        return Symbol.create(content,TYPES[index]);
+    }
+
+    private String caption(){
+        if(!is39(rendered) || !getPreferences(MODE_PRIVATE).getBoolean("caption39",false))return "";
+        StringBuilder visible=new StringBuilder();
+        for(char c:generated.toCharArray()){
+            if(c<32)visible.append((char)(0x2400+c));
+            else visible.append(c==127?'␡':c);
+        }
+        return visible.toString();
+    }
+
+    private static int captionBand(int height){return Math.max(10,Math.min(height/4,64));}
+
+    private static void drawCaption(Bitmap image,String caption,int band){
+        int w=image.getWidth(),h=image.getHeight();
+        Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG);
+        ink.setColor(Color.BLACK); ink.setTextAlign(Paint.Align.CENTER); ink.setTypeface(Typeface.MONOSPACE);
+        ink.setTextSize(band*0.78f);
+        float measured=ink.measureText(caption);
+        if(measured>w*0.92f)ink.setTextSize(ink.getTextSize()*w*0.92f/measured);
+        new Canvas(image).drawText(caption,w/2f,h-band/2f-(ink.ascent()+ink.descent())/2,ink);
+    }
+
+    private void printGeneratedDialog(){
+        LinearLayout panel=new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(24),0,dp(24),0);
+        int minimum=D600Raster.minLength(symbol);
+        EditText length=dimension(panel,"라벨 길이 (mm)",Math.max(minimum,getPreferences(MODE_PRIVATE).getInt("printLength",41)));
+        add(panel,label("24 mm 테이프 · "+minimum+"~999 mm",14,MUTED,false),4);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(FORMATS[rendered]+" 출력").setView(panel)
+            .setNegativeButton("취소",null).setPositiveButton("출력",null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            int mm;
+            try{mm=Integer.parseInt(length.getText().toString());}
+            catch(NumberFormatException e){length.setError("길이를 정수 mm로 입력해 주세요.");return;}
+            try{
+                String text=caption();
+                int height=D600Raster.HEIGHT, band=text.isEmpty()?0:captionBand(height);
+                int[] pixels=D600Raster.generatedPixels(symbol,mm,height-band);
+                int width=pixels.length/height;
+                if(band>0){
+                    Bitmap page=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+                    page.setPixels(pixels,0,width,0,0,width,height);drawCaption(page,text,band);
+                    page.getPixels(pixels,0,width,0,0,width,height);page.recycle();
+                }
+                UsbPrintJob.start(this,D600Raster.encode(pixels,width));
+                getPreferences(MODE_PRIVATE).edit().putInt("printLength",mm).apply();
+                dialog.dismiss();
+            }catch(Symbol.InputError e){length.setError(e.getMessage());}
+            catch(IOException e){toast(e.getMessage());}
+        });
     }
 
     private String errorMessage(Exception e){
@@ -246,15 +320,16 @@ public class MainActivity extends Activity {
     }
 
     private void generate() throws WriterException {
-        Symbol next=Symbol.create(draft,TYPES[selected]);
+        Symbol next=makeSymbol(draft,selected);
         if(next.minWidth()>4096)throw new Symbol.InputError("내용이 너무 깁니다. 길이를 줄여 주세요.");
         symbol=next; generated=draft; rendered=selected;
         exportWidth=Math.max(next.minWidth(),next.linear?1200:768);
         exportHeight=next.linear?360:768;
     }
 
-    private static Bitmap draw(Symbol code,int width,int height){
+    private static Bitmap draw(Symbol code,int width,int height,String caption){
         Symbol.Layout layout=code.fit(width,height);
+        int band=caption.isEmpty()?0:captionBand(height);
         Bitmap image=Bitmap.createBitmap(width,height,Bitmap.Config.RGB_565);
         Canvas canvas=new Canvas(image); canvas.drawColor(Color.WHITE);
         Paint ink=new Paint(); ink.setColor(Color.BLACK); ink.setAntiAlias(false);
@@ -265,9 +340,10 @@ public class MainActivity extends Activity {
                 int start=x++;
                 while(x<code.modules.getWidth() && code.modules.get(x,y))x++;
                 int top=layout.top+y*layout.sy;
-                canvas.drawRect(layout.left+start*layout.sx,top,layout.left+x*layout.sx,top+layout.sy,ink);
+                canvas.drawRect(layout.left+start*layout.sx,top,layout.left+x*layout.sx,top+layout.sy-band,ink);
             }
         }
+        if(band>0)drawCaption(image,caption,band);
         return image;
     }
 
@@ -315,13 +391,14 @@ public class MainActivity extends Activity {
         if(req==12&&data.getData()!=null){
             final Uri uri=data.getData();
             final String content=generated;
-            final BarcodeFormat type=TYPES[rendered];
+            final int index=rendered;
+            final String caption=caption();
             final int w=exportWidth,h=exportHeight;
             final boolean jpg=imageFormat==1;
             new Thread(()->{
                 Bitmap image=null;
                 try{
-                    image=draw(Symbol.create(content,type),w,h);
+                    image=draw(makeSymbol(content,index),w,h,caption);
                     try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
                         if(out==null||!image.compress(jpg?Bitmap.CompressFormat.JPEG:Bitmap.CompressFormat.PNG,100,out))
                             throw new IOException();

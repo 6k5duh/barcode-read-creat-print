@@ -26,6 +26,15 @@ final class ScanHistory extends SQLiteOpenHelper {
         getWritableDatabase().insertOrThrow("scans", null, row);
     }
 
+    void deleteSelected(java.util.Set<Long> ids){
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransaction();
+        try{
+            for(long id:ids)db.delete("scans","_id=?",new String[]{Long.toString(id)});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+    }
+
     Cursor newestFirst() {
         return getReadableDatabase().rawQuery("SELECT _id, scanned_at, format, value, image FROM scans ORDER BY _id DESC", null);
     }
