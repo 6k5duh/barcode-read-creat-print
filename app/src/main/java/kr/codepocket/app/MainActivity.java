@@ -76,7 +76,21 @@ public class MainActivity extends ThemedActivity {
         LinearLayout header=new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(label("코드포켓",30,ink,true),new LinearLayout.LayoutParams(0,-2,1));
-        header.addView(button("화면 모드",false,v->chooseTheme()));
+        ImageButton settings=new ImageButton(this);
+        settings.setImageResource(R.drawable.ic_settings);
+        settings.setScaleType(ImageView.ScaleType.CENTER);
+        settings.setColorFilter(ink);
+        settings.setContentDescription("설정");
+        settings.setTooltipText("설정");
+        android.util.TypedValue ripple=new android.util.TypedValue();
+        if(getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,ripple,true)){
+            settings.setBackgroundResource(ripple.resourceId);
+        }
+        settings.setOnClickListener(v->new AlertDialog.Builder(this)
+            .setTitle("설정")
+            .setItems(new String[]{"화면 모드"},(dialog,which)->chooseTheme())
+            .setNegativeButton("닫기",null).show());
+        header.addView(settings,new LinearLayout.LayoutParams(dp(48),dp(48)));
         add(body,header,0);
         LinearLayout tabs=new LinearLayout(this); add(body,tabs,22);
         for(int i=0;i<2;i++){
