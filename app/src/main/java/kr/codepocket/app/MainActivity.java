@@ -92,6 +92,15 @@ public class MainActivity extends ThemedActivity {
             .setNegativeButton("닫기",null).show());
         header.addView(settings,new LinearLayout.LayoutParams(dp(48),dp(48)));
         add(body,header,0);
+        LinearLayout printerRow=new LinearLayout(this);
+        printerRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView printerStatus=label(UsbPrintJob.connectionStatus(this),16,ink,false);
+        printerStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        printerRow.addView(printerStatus,new LinearLayout.LayoutParams(0,-2,1));
+        Button refresh=button("갱신",false,v->printerStatus.setText(UsbPrintJob.connectionStatus(this)));
+        refresh.setContentDescription("PT-D600 연결 상태 갱신");
+        printerRow.addView(refresh);
+        add(body,printerRow,12);
         LinearLayout tabs=new LinearLayout(this); add(body,tabs,22);
         for(int i=0;i<2;i++){
             final boolean create=i==1;

@@ -6,6 +6,8 @@ import android.hardware.usb.*;
 import android.os.*;
 import android.widget.Toast;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -17,16 +19,34 @@ final class UsbPrintJob {
     private final byte[] job;
     private final Handler main = new Handler(Looper.getMainLooper());
 
+    private static List<UsbDevice> attachedPrinters(UsbManager manager) {
+        List<UsbDevice> printers = new ArrayList<>();
+        for (UsbDevice device : manager.getDeviceList().values()) {
+            if (device.getVendorId()==0x04f9 && device.getProductId()==0x2074) printers.add(device);
+        }
+        return printers;
+    }
+
+    static String connectionStatus(Context context) {
+        try {
+            UsbManager manager = context.getSystemService(UsbManager.class);
+            if (manager==null) return "PT-D600 · USB 확인 불가";
+            int count = attachedPrinters(manager).size();
+            if (count==0) return "PT-D600 · USB 미연결";
+            if (count==1) return "PT-D600 · USB 연결됨";
+            return "PT-D600 · USB "+count+"대 연결됨";
+        } catch (SecurityException e) {
+            return "PT-D600 · USB 확인 불가";
+        }
+    }
+
     static void start(Context context, byte[] job) throws IOException {
         UsbManager manager = context.getSystemService(UsbManager.class);
-        UsbDevice device = null;
-        if (manager!=null) for (UsbDevice candidate : manager.getDeviceList().values()) {
-            if (candidate.getVendorId()==0x04f9 && candidate.getProductId()==0x2074) {
-                if(device!=null) throw new IOException("출력할 PT-D600 한 대만 연결해 주세요.");
-                device=candidate;
-            }
-        }
-        if(device==null) throw new IOException("PT-D600 전원을 켜고 USB OTG 데이터 케이블로 연결해 주세요.");
+        if (manager==null) throw new IOException("이 기기에서 USB 서비스를 사용할 수 없습니다.");
+        List<UsbDevice> printers = attachedPrinters(manager);
+        if(printers.isEmpty()) throw new IOException("PT-D600 전원을 켜고 USB OTG 데이터 케이블로 연결해 주세요.");
+        if(printers.size()>1) throw new IOException("출력할 PT-D600 한 대만 연결해 주세요.");
+        UsbDevice device = printers.get(0);
         if(!busy.compareAndSet(false,true)) throw new IOException("이미 출력 요청을 처리하고 있습니다.");
         UsbPrintJob print = new UsbPrintJob(context.getApplicationContext(),manager,device,job);
         try {
