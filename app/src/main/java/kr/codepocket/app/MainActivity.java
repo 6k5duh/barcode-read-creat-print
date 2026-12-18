@@ -8,7 +8,11 @@ import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.view.*;
 import android.widget.*;
@@ -26,11 +30,31 @@ public class MainActivity extends ThemedActivity {
     private String draft="", generated="", result="", resultType="";
     private int selected, rendered;
     private Symbol symbol;
+    private static final long EXIT_CONFIRM_MS=1000L;
+    private static final long EXIT_FADE_MS=350L;
+    private static final String EXIT_MESSAGE="뒤로가기 한번 더 하면 종료됩니다";
+    private final Handler exitHandler=new Handler(Looper.getMainLooper());
+    private TextView exitBanner;
+    private long lastBackPressMs;
+    private Object backCallback;
+    private final Runnable fadeExitBanner=()->{
+        if(exitBanner==null)return;
+        exitBanner.animate().cancel();
+        exitBanner.animate().alpha(0f).setDuration(EXIT_FADE_MS)
+            .withEndAction(()->{if(exitBanner!=null)exitBanner.setVisibility(View.GONE);})
+            .start();
+    };
     private int labelExportFormat;
     private int exportWidth, exportHeight, imageFormat;
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU){
+            android.window.OnBackInvokedCallback callback=this::handleBackPress;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,callback);
+            backCallback=callback;
+        }
         if(state!=null){
             creating=state.getBoolean("creating"); draft=state.getString("draft","");
             selected=state.getInt("selected"); rendered=state.getInt("rendered");
@@ -39,6 +63,47 @@ public class MainActivity extends ThemedActivity {
             exportWidth=state.getInt("width"); exportHeight=state.getInt("height"); imageFormat=state.getInt("imageFormat"); labelExportFormat=state.getInt("labelFormat");
         }
         screen();
+    }
+    @Override protected void onDestroy(){
+        clearExitBanner();
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU && backCallback!=null){
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                (android.window.OnBackInvokedCallback)backCallback);
+            backCallback=null;
+        }
+        super.onDestroy();
+    }
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed(){
+        handleBackPress();
+    }
+    private void handleBackPress(){
+        long now=SystemClock.elapsedRealtime();
+        if(lastBackPressMs!=0 && now-lastBackPressMs<=EXIT_CONFIRM_MS){
+            clearExitBanner();
+            finish();
+            return;
+        }
+        lastBackPressMs=now;
+        showExitBanner();
+    }
+    private void showExitBanner(){
+        if(exitBanner==null)return;
+        exitHandler.removeCallbacks(fadeExitBanner);
+        exitBanner.animate().cancel();
+        exitBanner.setAlpha(1f);
+        exitBanner.setVisibility(View.VISIBLE);
+        exitBanner.announceForAccessibility(EXIT_MESSAGE);
+        exitHandler.postDelayed(fadeExitBanner,EXIT_CONFIRM_MS);
+    }
+    private void clearExitBanner(){
+        exitHandler.removeCallbacks(fadeExitBanner);
+        lastBackPressMs=0;
+        if(exitBanner!=null){
+            exitBanner.animate().cancel();
+            exitBanner.setAlpha(0f);
+            exitBanner.setVisibility(View.GONE);
+        }
     }
     private void capture(){
         if(input!=null){draft=input.getText().toString(); selected=spinner.getSelectedItemPosition();}
@@ -69,7 +134,9 @@ public class MainActivity extends ThemedActivity {
         capture(); creating=create; screen();
     }
     private void screen(){
+        clearExitBanner();
         input=null;
+        FrameLayout frame=new FrameLayout(this);
         LinearLayout root=new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(paper);
@@ -114,7 +181,20 @@ public class MainActivity extends ThemedActivity {
         printerRow.addView(refresh);
         printerRow.setPadding(dp(24), dp(6), dp(24), dp(6));
         root.addView(printerRow,new LinearLayout.LayoutParams(-1,-2));
-        setContentView(root);
+        frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
+        exitBanner=label(EXIT_MESSAGE,15,paper,true);
+        exitBanner.setBackground(shape(ink,24));
+        exitBanner.setPadding(dp(20),dp(12),dp(20),dp(12));
+        exitBanner.setElevation(dp(6));
+        exitBanner.setGravity(Gravity.CENTER);
+        exitBanner.setClickable(false);
+        exitBanner.setFocusable(false);
+        exitBanner.setAlpha(0f);
+        exitBanner.setVisibility(View.GONE);
+        FrameLayout.LayoutParams bannerParams=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+        bannerParams.setMargins(dp(24),0,dp(24),dp(76));
+        frame.addView(exitBanner,bannerParams);
+        setContentView(frame);
     }
     private void reader(){
         add(body,label("카메라로 읽기",24,ink,true),32);
