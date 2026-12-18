@@ -6,8 +6,8 @@ android {
         applicationId 'kr.codepocket.app'
         minSdk 26
         targetSdk 34
-        versionCode 14
-        versionName '1.13'
+        versionCode 15
+        versionName '1.14'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
@@ -15,3 +15,10 @@ android {
     }
 }
 dependencies { implementation 'com.google.zxing:core:3.5.3' }
+
+tasks.register('exportApk', Copy) {
+    dependsOn 'assembleDebug'
+    from layout.buildDirectory.file('outputs/apk/debug/app-debug.apk')
+    into rootProject.layout.projectDirectory.dir('apk')
+    rename { "CodePocket-${android.defaultConfig.versionName}.apk" }
+}
