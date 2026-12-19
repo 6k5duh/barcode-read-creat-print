@@ -1,12 +1,12 @@
 # 코드포켓 · 개발 인수인계
 
-코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600에 USB로 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.13**을 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.13 APK](apk/CodePocket-1.13.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
+코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600에 USB로 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.15**를 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.15 APK](apk/CodePocket-1.15.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
 
 코드 읽기·코드 만들기 화면 하단에는 PT-D600의 USB 연결 상태와 갱신 버튼이 고정되어 있다. 케이블을 연결하거나 분리한 뒤 **갱신**을 누르면 현재 장치 목록을 다시 읽는다. USB 권한, 테이프 폭과 프린터 응답은 출력 시 확인한다.
 
 ## 개발 환경과 첫 빌드
 
-- 앱 ID는 `kr.codepocket.app`, 1.13의 `versionCode`는 `14`다. Android 8.0(API 26)부터 실행되며 compile SDK는 35, target SDK는 34다.
+- 앱 ID는 `kr.codepocket.app`, 1.15의 `versionCode`는 `16`다. Android 8.0(API 26)부터 실행되며 compile SDK는 35, target SDK는 34다.
 - 네이티브 Android Activity와 Java를 사용한다. Android Gradle Plugin 8.7.3, Java 소스 호환성 8, ZXing Core 3.5.3을 사용한다. Gradle 실행 환경으로는 JDK 17과 Gradle 8.9를 사용할 수 있다.
 - Android Studio에서는 저장소 루트의 `settings.gradle`이 있는 폴더를 연다. Android SDK Platform 35를 설치하고 Gradle JDK를 지정한다. 1.13 저장소에는 Gradle Wrapper가 없어 아래 명령은 로컬에 설치한 Gradle을 사용한다.
 
@@ -23,7 +23,7 @@ gradle :app:assembleDebug
 
 | 작업 | 시작할 파일과 동작 |
 | --- | --- |
-| 화면, 설정, 저장 | [MainActivity](app/src/main/java/kr/codepocket/app/MainActivity.java)에서 읽기·만들기 탭, PNG/JPG 저장, 전면 라벨 PDF 저장, USB 출력 버튼을 연결한다. 톱니바퀴의 **설정 → 화면 모드**는 [ThemedActivity](app/src/main/java/kr/codepocket/app/ThemedActivity.java)의 시스템·일반·다크 선택을 사용한다. |
+| 화면, 설정, 저장 | [MainActivity](app/src/main/java/kr/codepocket/app/MainActivity.java)에서 읽기·만들기 탭, PNG/JPG 저장, 전면 라벨 PDF 저장, USB 출력 버튼, 뒤로가기 1초 내 2회 종료 안내를 연결한다. 톱니바퀴의 **설정 → 화면 모드**는 [ThemedActivity](app/src/main/java/kr/codepocket/app/ThemedActivity.java)의 시스템·일반·다크 선택을 사용한다. |
 | 판독과 기록 | [ScanActivity](app/src/main/java/kr/codepocket/app/ScanActivity.java)가 카메라 프레임을 전달한다. [ScanDecoder](app/src/main/java/kr/codepocket/app/ScanDecoder.java)는 Data Matrix를 먼저 찾고, 기본 모드에서 다른 형식은 세 프레임 연속으로 값과 종류가 일치할 때 채택한다. 전용 모드는 Data Matrix만 읽는다. |
 | 기록 삭제 및 링크 | [ScanHistory](app/src/main/java/kr/codepocket/app/ScanHistory.java)는 SQLite에 이미지·종류·원문·시각을 저장한다. [HistoryActivity](app/src/main/java/kr/codepocket/app/HistoryActivity.java)는 행 ID로 선택 삭제한다. [QrLink](app/src/main/java/kr/codepocket/app/QrLink.java)는 결과와 기록 상세에서 QR 링크를 외부 앱에 전달한다. |
 | 코드 생성 | [Symbol](app/src/main/java/kr/codepocket/app/Symbol.java)이 QR, Data Matrix, Code 128, EAN-13, Code 39를 생성한다. 앱의 CODE39FIVE 메뉴는 [Full ASCII Code 39](app/src/main/java/kr/codepocket/app/Extended39.java)로 구현했다. 별표·소문자가 든 값을 다시 읽으려면 Full ASCII 해석을 켠다. 하단 텍스트는 변환 전 입력값이다. |
@@ -62,12 +62,12 @@ gradle :app:assembleDebug
 
 ## 새 APK 배포
 
-1. 기능 변경 후 `app/build.gradle`에서 `versionCode`를 올리고 `versionName`을 정한다. 1.13 다음 업데이트의 버전 코드는 14보다 커야 한다.
-2. 기존 사용자에게 덮어쓰기 업데이트를 제공하려면 같은 앱 ID와 기존 서명 키로 APK를 빌드한다. 1.13 체크아웃에는 배포용 키나 서명 설정이 포함돼 있지 않으므로 기존 키를 가진 환경에서 서명한다.
+1. 코드 수정이나 기능 추가 후 `app/build.gradle`에서 `versionCode`를 올리고 `versionName`을 정한다. 1.15 다음 업데이트의 버전 코드는 16보다 커야 한다.
+2. `:app:assembleDebug`를 빌드하면 `exportApk` 태스크가 자동으로 실행되어 `apk/CodePocket-<versionName>.apk` 파일이 함께 생성·갱신된다. 기존 사용자에게 덮어쓰기 업데이트를 제공하려면 같은 앱 ID와 기존 서명 키로 APK를 빌드한다. 저장소 체크아웃에는 배포용 키나 서명 설정이 포함돼 있지 않으므로 기존 키를 가진 환경에서 서명한다.
 3. Android SDK Build Tools의 `apksigner`로 새 APK의 서명과 인증서 지문을 확인한다. 1.13 기준 인증서 SHA-256은 `ff17857a03e8b502ae6f620e92e014443e5e141ff00507a8ecafa1a99f04d4fe`다.
 
    ```sh
    apksigner verify --verbose --print-certs apk/CodePocket-1.13.apk
    ```
 
-4. 검증한 APK를 기존 파일들과 같은 `apk/CodePocket-<버전>.apk` 경로에 추가하고 대응하는 소스 변경과 함께 커밋한다. 업로드한 APK를 내려받아 로컬 배포 파일과 바이트가 같은지 확인한다.
+4. 검증한 APK를 기존 파일들과 같은 `apk/CodePocket-<버전>.apk` 경로에 추가하고 대응하는 소스 변경과 함께 GitHub에 커밋·업로드한다. 업로드한 APK를 내려받아 로컬 배포 파일과 바이트가 같은지 확인한다.

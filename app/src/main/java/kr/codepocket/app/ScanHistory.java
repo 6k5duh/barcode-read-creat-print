@@ -36,6 +36,12 @@ final class ScanHistory extends SQLiteOpenHelper {
     }
 
     Cursor newestFirst() {
-        return getReadableDatabase().rawQuery("SELECT _id, scanned_at, format, value, image FROM scans ORDER BY _id DESC", null);
+        return getReadableDatabase().rawQuery("SELECT _id, scanned_at, format, value FROM scans ORDER BY _id DESC", null);
+    }
+
+    byte[] loadImage(long id) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT image FROM scans WHERE _id=?", new String[]{Long.toString(id)})) {
+            return c.moveToFirst() ? c.getBlob(0) : null;
+        }
     }
 }

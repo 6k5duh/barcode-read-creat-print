@@ -66,10 +66,12 @@ final class UsbPrintJob {
         String action=context.getPackageName()+".USB_PERMISSION."+UUID.randomUUID();
         PendingIntent reply=PendingIntent.getBroadcast(context,0,new Intent(action).setPackage(context.getPackageName()),
             PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE);
+        AtomicBoolean handled=new AtomicBoolean();
         BroadcastReceiver receiver=new BroadcastReceiver(){
             @Override public void onReceive(Context ctx,Intent intent){
+                if(!handled.compareAndSet(false,true))return;
                 main.removeCallbacksAndMessages(null);
-                context.unregisterReceiver(this);
+                try{context.unregisterReceiver(this);}catch(IllegalArgumentException ignored){}
                 if(manager.hasPermission(device))send();
                 else finish("USB 접근이 허용되지 않았습니다. 연결 상태와 권한을 확인해 주세요.");
             }
@@ -78,9 +80,16 @@ final class UsbPrintJob {
         else context.registerReceiver(receiver,new IntentFilter(action));
         try {
             manager.requestPermission(device,reply);
-        }catch(RuntimeException e){context.unregisterReceiver(receiver);reply.cancel();throw e;}
+        }catch(RuntimeException e){
+            if(handled.compareAndSet(false,true)){
+                try{context.unregisterReceiver(receiver);}catch(IllegalArgumentException ignored){}
+            }
+            reply.cancel();throw e;
+        }
         main.postDelayed(()->{
-            context.unregisterReceiver(receiver); reply.cancel();
+            if(!handled.compareAndSet(false,true))return;
+            try{context.unregisterReceiver(receiver);}catch(IllegalArgumentException ignored){}
+            reply.cancel();
             finish("USB 권한 요청이 만료되었습니다. 다시 출력해 주세요.");
         },120000);
     }

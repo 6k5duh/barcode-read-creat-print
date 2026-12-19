@@ -46,7 +46,6 @@ final class D600Raster {
 
     static byte[] encode(int[] pixels,int width) {
         if (width<=0 || width>65535 || pixels.length != width * HEIGHT) throw new IllegalArgumentException("인쇄 이미지 크기를 확인해 주세요.");
-        ByteArrayOutputStream job = new ByteArrayOutputStream();
         byte[] setup = {
             27,64,                   // Initialize
             27,105,97,1,             // Raster mode
@@ -56,6 +55,7 @@ final class D600Raster {
             27,105,100,0,0,          // Margins already included in the layout
             77,0                     // Uncompressed raster
         };
+        ByteArrayOutputStream job = new ByteArrayOutputStream(setup.length + width * 19 + 1);
         job.write(setup,0,setup.length);
         for (int x=0;x<width;x++) {
             job.write(0x47); job.write(16); job.write(0);

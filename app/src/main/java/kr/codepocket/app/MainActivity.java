@@ -18,6 +18,8 @@ import android.view.*;
 import android.widget.*;
 import com.google.zxing.*;
 import java.io.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends ThemedActivity {
     private static final String[] FORMATS={"QR 코드","Code 128","EAN-13","Data Matrix","Code 39",Extended39.NAME};
@@ -30,6 +32,9 @@ public class MainActivity extends ThemedActivity {
     private String draft="", generated="", result="", resultType="";
     private int selected, rendered;
     private Symbol symbol;
+    private Bitmap previewBitmap;
+    private String previewKey;
+    private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private static final long EXIT_CONFIRM_MS=1000L;
     private static final long EXIT_FADE_MS=350L;
     private static final String EXIT_MESSAGE="뒤로가기 한번 더 하면 종료됩니다";
@@ -66,6 +71,8 @@ public class MainActivity extends ThemedActivity {
     }
     @Override protected void onDestroy(){
         clearExitBanner();
+        worker.shutdown();
+        if(previewBitmap!=null){previewBitmap.recycle(); previewBitmap=null; previewKey=null;}
         if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU && backCallback!=null){
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
                 (android.window.OnBackInvokedCallback)backCallback);
@@ -241,16 +248,29 @@ public class MainActivity extends ThemedActivity {
     }
 
     private void printFrontLabel(){
-        Bitmap image=null;
-        try {
-            FrontLabel front=new FrontLabel(result);
-            image=renderLabel(front.pdf(true),true);
-            int[] pixels=new int[D600Raster.WIDTH*D600Raster.HEIGHT];
-            image.getPixels(pixels,0,D600Raster.WIDTH,0,0,D600Raster.WIDTH,D600Raster.HEIGHT);
-            UsbPrintJob.start(this,D600Raster.encode(pixels));
-        }catch(IllegalArgumentException | IOException e){toast(e.getMessage());}
-        catch(Exception e){toast("인쇄할 전면 라벨을 만들 수 없습니다.");}
-        finally{if(image!=null)image.recycle();}
+        final FrontLabel front;
+        try { front=new FrontLabel(result); }
+        catch(IllegalArgumentException e){ toast(e.getMessage()); return; }
+        if(worker.isShutdown())return;
+        worker.execute(()->{
+            Bitmap image=null;
+            try {
+                image=renderLabel(front.pdf(true),true);
+                int[] pixels=new int[D600Raster.WIDTH*D600Raster.HEIGHT];
+                image.getPixels(pixels,0,D600Raster.WIDTH,0,0,D600Raster.WIDTH,D600Raster.HEIGHT);
+                final byte[] raster=D600Raster.encode(pixels);
+                runOnUiThread(()->{
+                    if(isFinishing() || isDestroyed())return;
+                    try{UsbPrintJob.start(MainActivity.this,raster);}
+                    catch(IOException e){toast(e.getMessage());}
+                });
+            }catch(IllegalArgumentException | IOException e){
+                final String msg=e.getMessage();
+                runOnUiThread(()->toast(msg));
+            }catch(Exception e){
+                runOnUiThread(()->toast("인쇄할 전면 라벨을 만들 수 없습니다."));
+            }finally{if(image!=null)image.recycle();}
+        });
     }
 
     private Bitmap renderLabel(byte[] pdf,boolean print)throws IOException {
@@ -275,36 +295,59 @@ public class MainActivity extends ThemedActivity {
     }
 
     private void frontLabelDialog(){
-        try{
-            FrontLabel front=new FrontLabel(result);
-            Bitmap preview=labelPreview(front.pdf());
-            LinearLayout panel=new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(16),dp(10),dp(16),0);
-            ImageView view=new ImageView(this); view.setAdjustViewBounds(true); view.setImageBitmap(preview);
-            view.setContentDescription(front.serial+" "+front.direction+" "+front.color); add(panel,view,0);
-            add(panel,label("테이프 폭 24 mm · 길이 41 mm",16,ink,true),10);
-            add(panel,label("실물 크기로 인쇄하려면 PDF를 선택하고 배율을 100%로 설정하세요.",14,muted,false),4);
-            Spinner files=new Spinner(this);
-            String[] types={"PDF (실물 크기)","PNG","JPG"};
-            files.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,types));
-            files.setSelection(labelExportFormat); files.setContentDescription("저장 형식"); add(panel,files,8);
-            ScrollView scroll=new ScrollView(this); scroll.addView(panel);
-            new AlertDialog.Builder(this).setTitle("전면 바코드 미리보기").setView(scroll).setNegativeButton("닫기",null)
-                .setNeutralButton("USB 출력",(d,w)->printFrontLabel())
-                .setPositiveButton("저장",(d,w)->{
-                    labelExportFormat=files.getSelectedItemPosition();
-                    String[] mime={"application/pdf","image/png","image/jpeg"};
-                    String[] extension={".pdf",".png",".jpg"};
-                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType(mime[labelExportFormat]).putExtra(Intent.EXTRA_TITLE,front.serial.replace('/','-')+"-41x24mm"+extension[labelExportFormat]),13);
-                }).show();
-        }catch(IllegalArgumentException e){toast(e.getMessage());}
-        catch(Exception e){toast("라벨을 만들 수 없습니다. 스캔 원문을 확인해 주세요.");}
+        final FrontLabel front;
+        try { front=new FrontLabel(result); }
+        catch(IllegalArgumentException e){ toast(e.getMessage()); return; }
+        if(worker.isShutdown())return;
+        worker.execute(()->{
+            Bitmap renderedPreview=null;
+            try{
+                renderedPreview=labelPreview(front.pdf());
+                final Bitmap preview=renderedPreview;
+                renderedPreview=null;
+                runOnUiThread(()->{
+                    if(isFinishing() || isDestroyed()){ preview.recycle(); return; }
+                    LinearLayout panel=new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(16),dp(10),dp(16),0);
+                    ImageView view=new ImageView(this); view.setAdjustViewBounds(true); view.setImageBitmap(preview);
+                    view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                        @Override public void onViewAttachedToWindow(View v){}
+                        @Override public void onViewDetachedFromWindow(View v){
+                            view.setImageDrawable(null);
+                            if(!preview.isRecycled())preview.recycle();
+                        }
+                    });
+                    view.setContentDescription(front.serial+" "+front.direction+" "+front.color); add(panel,view,0);
+                    add(panel,label("테이프 폭 24 mm · 길이 41 mm",16,ink,true),10);
+                    add(panel,label("실물 크기로 인쇄하려면 PDF를 선택하고 배율을 100%로 설정하세요.",14,muted,false),4);
+                    Spinner files=new Spinner(this);
+                    String[] types={"PDF (실물 크기)","PNG","JPG"};
+                    files.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,types));
+                    files.setSelection(labelExportFormat); files.setContentDescription("저장 형식"); add(panel,files,8);
+                    ScrollView scroll=new ScrollView(this); scroll.addView(panel);
+                    new AlertDialog.Builder(this).setTitle("전면 바코드 미리보기").setView(scroll).setNegativeButton("닫기",null)
+                        .setNeutralButton("USB 출력",(d,w)->printFrontLabel())
+                        .setPositiveButton("저장",(d,w)->{
+                            labelExportFormat=files.getSelectedItemPosition();
+                            String[] mime={"application/pdf","image/png","image/jpeg"};
+                            String[] extension={".pdf",".png",".jpg"};
+                            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                                .setType(mime[labelExportFormat]).putExtra(Intent.EXTRA_TITLE,front.serial.replace('/','-')+"-41x24mm"+extension[labelExportFormat]),13);
+                        }).show();
+                });
+            }catch(IllegalArgumentException e){
+                final String msg=e.getMessage();
+                runOnUiThread(()->toast(msg));
+            }catch(Exception e){
+                runOnUiThread(()->toast("라벨을 만들 수 없습니다. 스캔 원문을 확인해 주세요."));
+            }finally{if(renderedPreview!=null)renderedPreview.recycle();}
+        });
     }
 
     private void saveFrontLabel(Uri uri){
         final String raw=result;
         final int format=labelExportFormat;
-        new Thread(()->{
+        if(worker.isShutdown())return;
+        worker.execute(()->{
             Bitmap image=null;
             try {
                 byte[] pdf=new FrontLabel(raw).pdf();
@@ -317,7 +360,7 @@ public class MainActivity extends ThemedActivity {
                 runOnUiThread(()->toast("전면 라벨을 저장했습니다."));
             }catch(Exception e){runOnUiThread(()->toast("전면 라벨을 저장하지 못했습니다."));}
             finally{if(image!=null)image.recycle();}
-        },"front-label-export").start();
+        });
     }
 
     private void scan(){startActivityForResult(new Intent(this,ScanActivity.class).putExtra("extended39",getPreferences(MODE_PRIVATE).getBoolean("extended39",false)).putExtra("matrixOnly",getPreferences(MODE_PRIVATE).getBoolean("matrixOnly",false)),11);}
@@ -349,7 +392,14 @@ public class MainActivity extends ThemedActivity {
         if(!generated.isEmpty()){
             if(symbol==null)try{symbol=makeSymbol(generated,rendered);}catch(Exception e){return;}
             add(body,label("생성 결과 · "+FORMATS[rendered],18,ink,true),26);
-            ImageView preview=new ImageView(this); preview.setImageBitmap(draw(symbol,Math.max(symbol.minWidth(),symbol.linear?1200:768),symbol.linear?320:768,caption())); preview.setAdjustViewBounds(true);
+            String cap=caption();
+            String key=rendered+"\0"+generated+"\0"+cap;
+            if(previewBitmap==null || previewBitmap.isRecycled() || !key.equals(previewKey)){
+                if(previewBitmap!=null && !previewBitmap.isRecycled())previewBitmap.recycle();
+                previewBitmap=draw(symbol,Math.max(symbol.minWidth(),symbol.linear?1200:768),symbol.linear?320:768,cap);
+                previewKey=key;
+            }
+            ImageView preview=new ImageView(this); preview.setImageBitmap(previewBitmap); preview.setAdjustViewBounds(true);
             preview.setMaxHeight(dp(symbol.linear?160:300)); preview.setContentDescription("생성된 "+FORMATS[rendered]); add(body,preview,12);
             if(is39(rendered)){
                 CheckBox show=new CheckBox(this); show.setText("하단에 텍스트 표시");

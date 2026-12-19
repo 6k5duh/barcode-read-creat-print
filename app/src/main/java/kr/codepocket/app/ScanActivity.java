@@ -20,6 +20,7 @@ public class ScanActivity extends ThemedActivity implements TextureView.SurfaceT
     private boolean resumed;
     private Camera.Size size;
     private int angle;
+    private byte[] frameBuffer;
 
 
     @Override public void onCreate(Bundle state){
@@ -38,7 +39,7 @@ public class ScanActivity extends ThemedActivity implements TextureView.SurfaceT
     }
     @Override protected void onResume(){super.onResume(); resumed=true; open();}
     @Override protected void onPause(){resumed=false; releaseCamera(); super.onPause();}
-    @Override protected void onDestroy(){decoder.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){decoder.shutdownNow();super.onDestroy();}
     public void onSurfaceTextureAvailable(SurfaceTexture surface,int width,int height){open();}
     public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){fit();}
     public boolean onSurfaceTextureDestroyed(SurfaceTexture s){releaseCamera();return true;}
@@ -63,7 +64,34 @@ public class ScanActivity extends ThemedActivity implements TextureView.SurfaceT
             p.setPreviewSize(size.width,size.height); p.setPreviewFormat(ImageFormat.NV21);
             if(p.getSupportedFocusModes().contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE))
                 p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
-            camera.setParameters(p);camera.setPreviewTexture(preview.getSurfaceTexture());fit();camera.startPreview();nextFrame();
+            camera.setParameters(p);camera.setPreviewTexture(preview.getSurfaceTexture());fit();
+            int bytes=size.width*size.height*ImageFormat.getBitsPerPixel(ImageFormat.NV21)/8;
+            if(frameBuffer==null || frameBuffer.length!=bytes)frameBuffer=new byte[bytes];
+            final Camera current=camera;
+            current.setPreviewCallbackWithBuffer((data,source)->{
+                if(source!=camera||data==null||decoder.isShutdown())return;
+                final int w=size.width,h=size.height, displayAngle=angle;
+                decoder.execute(()->{
+                    final Result result=scanner.decode(data,w,h,matrixOnly);
+                    boolean turned=scanner.turned;
+                    final byte[] picture=result==null?null:thumbnail(turned?scanner.rotated:data,turned?h:w,turned?w:h,
+                        (displayAngle+(turned?270:0))%360,result.getResultPoints());
+                    runOnUiThread(()->{
+                        if(current!=camera||isFinishing())return;
+                        if(result==null){current.addCallbackBuffer(data);return;}
+                        String value=result.getText(),format=result.getBarcodeFormat().toString();
+                        if(result.getBarcodeFormat()==BarcodeFormat.CODE_39 && getIntent().getBooleanExtra("extended39",false)){
+                            String decoded=Extended39.decode(value);
+                            if(decoded!=null){value=decoded;format=Extended39.SCAN_FORMAT;}
+                        }
+                        setResult(RESULT_OK,new Intent().putExtra("value",value)
+                            .putExtra("image",picture).putExtra("time",System.currentTimeMillis())
+                            .putExtra("format",format));finish();
+                    });
+                });
+            });
+            camera.startPreview();
+            camera.addCallbackBuffer(frameBuffer);
         }catch(Exception e){
             releaseCamera();Toast.makeText(this,"카메라를 열 수 없습니다. 카메라 사용 상태를 확인해 주세요.",Toast.LENGTH_LONG).show();finish();
         }
@@ -76,32 +104,7 @@ public class ScanActivity extends ThemedActivity implements TextureView.SurfaceT
         preview.setTransform(matrix);
     }
     private void releaseCamera(){
-        if(camera!=null){camera.setOneShotPreviewCallback(null);camera.release();camera=null;}
-    }
-    private void nextFrame(){
-        Camera current=camera;
-        current.setOneShotPreviewCallback((data,source)->{
-            if(source!=camera||data==null||decoder.isShutdown())return;
-            final int w=size.width,h=size.height, displayAngle=angle;
-            decoder.execute(()->{
-                final Result result=scanner.decode(data,w,h,matrixOnly);
-                boolean turned=scanner.turned;
-                final byte[] picture=result==null?null:thumbnail(turned?scanner.rotated:data,turned?h:w,turned?w:h,
-                    (displayAngle+(turned?270:0))%360,result.getResultPoints());
-                runOnUiThread(()->{
-                    if(current!=camera||isFinishing())return;
-                    if(result==null){nextFrame();return;}
-                    String value=result.getText(),format=result.getBarcodeFormat().toString();
-                    if(result.getBarcodeFormat()==BarcodeFormat.CODE_39 && getIntent().getBooleanExtra("extended39",false)){
-                        String decoded=Extended39.decode(value);
-                        if(decoded!=null){value=decoded;format=Extended39.SCAN_FORMAT;}
-                    }
-                    setResult(RESULT_OK,new Intent().putExtra("value",value)
-                        .putExtra("image",picture).putExtra("time",System.currentTimeMillis())
-                        .putExtra("format",format));finish();
-                });
-            });
-        });
+        if(camera!=null){camera.setPreviewCallbackWithBuffer(null);camera.release();camera=null;}
     }
     // Use the luminance frame that actually decoded, including formats without a writer.
     private byte[] thumbnail(byte[] frame,int width,int height,int rotation,ResultPoint[] points){

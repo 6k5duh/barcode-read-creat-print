@@ -9,13 +9,26 @@ import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.util.LruCache;
 import android.view.*;
 import android.widget.*;
 import java.text.DateFormat;
+import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 public class HistoryActivity extends ThemedActivity {
-    private final java.util.Set<Long> selected=new java.util.HashSet<>();
+    private final Set<Long> selected=new HashSet<>();
+    private final Set<Long> missingImages=Collections.synchronizedSet(new HashSet<>());
+    private final ExecutorService imageLoader=Executors.newSingleThreadExecutor();
+    private final LruCache<Long,Bitmap> thumbnailCache=new LruCache<Long,Bitmap>(
+        Math.max(1024,Math.min(8*1024,(int)(Runtime.getRuntime().maxMemory()/1024/8)))){
+        @Override protected int sizeOf(Long key,Bitmap value){return Math.max(1,value.getByteCount()/1024);}
+    };
     private Button delete;
     private ScanHistory history;
     private CursorAdapter adapter;
@@ -72,6 +85,7 @@ public class HistoryActivity extends ThemedActivity {
             .setNegativeButton("취소",null).setPositiveButton("삭제",(dialog,which)->{
                 try{
                     history.deleteSelected(selected);
+                    for(long id:selected){thumbnailCache.remove(id); missingImages.remove(id);}
                     selected.clear(); updateDelete();
                     adapter.changeCursor(history.newestFirst());
                 }catch(android.database.SQLException e){Toast.makeText(this,"기록을 삭제하지 못했습니다.",Toast.LENGTH_LONG).show();}
@@ -89,6 +103,7 @@ public class HistoryActivity extends ThemedActivity {
         CheckBox check;
         final ImageView picture;
         final TextView format,time,value;
+        long boundId=-1;
         Entry(boolean detail) {
             super(HistoryActivity.this);
             setOrientation(detail?VERTICAL:HORIZONTAL); setGravity(Gravity.CENTER_VERTICAL);
@@ -111,9 +126,10 @@ public class HistoryActivity extends ThemedActivity {
         }
 
         void bind(Cursor row) {
+            final long id=row.getLong(0);
+            boundId=id;
             String type=row.getString(2).replace('_',' ');
             if(check!=null){
-                long id=row.getLong(0);
                 check.setOnCheckedChangeListener(null);
                 check.setChecked(selected.contains(id));
                 check.setContentDescription(type+" 기록 선택");
@@ -125,13 +141,44 @@ public class HistoryActivity extends ThemedActivity {
             format.setText(type);
             time.setText(clock.format(new Date(row.getLong(1))));
             value.setText(row.getString(3).replace((char)29,'␝').replace((char)30,'␞').replace((char)4,'␄'));
-            byte[] bytes=row.getBlob(4);
-            Bitmap bitmap=bytes==null?null:BitmapFactory.decodeByteArray(bytes,0,bytes.length);
-            picture.setImageBitmap(bitmap);
-            picture.setVisibility(bitmap==null?GONE:VISIBLE);
+            Bitmap cached=thumbnailCache.get(id);
+            if(cached!=null){
+                picture.setImageBitmap(cached);
+                picture.setVisibility(VISIBLE);
+                return;
+            }
+            if(missingImages.contains(id)){
+                picture.setImageBitmap(null);
+                picture.setVisibility(GONE);
+                return;
+            }
+            picture.setImageBitmap(null);
+            picture.setVisibility(check==null?GONE:INVISIBLE);
+            if(imageLoader.isShutdown())return;
+            imageLoader.execute(()->{
+                Bitmap bitmap=thumbnailCache.get(id);
+                if(bitmap==null && !missingImages.contains(id)){
+                    try{
+                        byte[] bytes=history.loadImage(id);
+                        bitmap=bytes==null?null:BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+                    }catch(RuntimeException e){return;}
+                    if(bitmap!=null)thumbnailCache.put(id,bitmap);
+                    else missingImages.add(id);
+                }
+                final Bitmap loaded=bitmap;
+                runOnUiThread(()->{
+                    if(isFinishing() || isDestroyed() || boundId!=id)return;
+                    picture.setImageBitmap(loaded);
+                    picture.setVisibility(loaded==null?GONE:VISIBLE);
+                });
+            });
         }
     }
     @Override protected void onDestroy(){
+        imageLoader.shutdownNow();
+        try{imageLoader.awaitTermination(500,TimeUnit.MILLISECONDS);}
+        catch(InterruptedException e){Thread.currentThread().interrupt();}
+        thumbnailCache.evictAll();
         if(adapter!=null)adapter.changeCursor(null);
         if(history!=null)history.close();
         super.onDestroy();

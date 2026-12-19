@@ -8,12 +8,14 @@ import android.widget.Toast;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Locale;
+import java.util.regex.Pattern;
 import com.google.zxing.client.result.URIParsedResult;
 import com.google.zxing.client.result.ResultParser;
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.Result;
 
 final class QrLink {
+    private static final Pattern SCHEME_PATTERN = Pattern.compile("(?s)^[a-zA-Z][a-zA-Z0-9+.-]*:.*");
     final String address, scheme, label;
     private QrLink(String address,String scheme,String label){
         this.address=address; this.scheme=scheme; this.label=label;
@@ -24,7 +26,7 @@ final class QrLink {
         String text=raw.trim();
         if(text.isEmpty())return null;
         // Recognize domains encoded without a scheme, leaving ordinary QR text alone.
-        if(!text.matches("(?s)^[a-zA-Z][a-zA-Z0-9+.-]*:.*")){
+        if(!SCHEME_PATTERN.matcher(text).matches()){
             Object parsed=ResultParser.parseResult(new Result(text,null,null,BarcodeFormat.QR_CODE));
             if(!(parsed instanceof URIParsedResult))return null;
             text=((URIParsedResult)parsed).getURI();

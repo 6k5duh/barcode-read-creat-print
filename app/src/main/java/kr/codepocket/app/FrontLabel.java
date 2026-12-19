@@ -9,10 +9,14 @@ import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** One-page, vector tape label. Layout coordinates use millimetres from the top left. */
 final class FrontLabel {
     static final int WIDTH_MM = 41, HEIGHT_MM = 24;
+    private static final Pattern PART_PATTERN = Pattern.compile("[A-Z0-9]{7,}");
+    private static final Pattern TRACE_PATTERN = Pattern.compile("[0-9]{6}.*[A-Za-z0-9]{9}");
+    private static final Pattern SERIAL_PATTERN = Pattern.compile("[A-Za-z0-9._/-]{1,16}");
     final String serial, date, identifier, direction, color;
     final boolean leftHand;
     private final String payload;
@@ -32,7 +36,7 @@ final class FrontLabel {
         String part = fields.getOrDefault('P',"");
         String trace = fields.getOrDefault('T',"");
         serial = fields.getOrDefault('S',"");
-        if (!part.matches("[A-Z0-9]{7,}") || !trace.matches("[0-9]{6}.*[A-Za-z0-9]{9}") || !serial.matches("[A-Za-z0-9._/-]{1,16}"))
+        if (!PART_PATTERN.matcher(part).matches() || !TRACE_PATTERN.matcher(trace).matches() || !SERIAL_PATTERN.matcher(serial).matches())
             throw new IllegalArgumentException("P(품번), T(날짜·식별값), S(전면 표기)를 확인해 주세요.");
         char axle = part.charAt(1), side = part.charAt(4);
         if ((axle!='2' && axle!='3') || (side!='1' && side!='2'))
