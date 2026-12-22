@@ -1,12 +1,12 @@
 # 코드포켓 · 개발 인수인계
 
-코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600에 USB로 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.16**을 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.16 APK](apk/CodePocket-1.16.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
+코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600에 USB로 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.17**을 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.17 APK](apk/CodePocket-1.17.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
 
 코드 읽기·코드 만들기 화면 하단에는 PT-D600의 USB 연결 상태와 갱신 버튼이 고정되어 있다. 케이블을 연결하거나 분리한 뒤 **갱신**을 누르면 현재 장치 목록을 다시 읽는다. USB 권한, 테이프 폭과 프린터 응답은 출력 시 확인한다.
 
 ## 개발 환경과 첫 빌드
 
-- 앱 ID는 `kr.codepocket.app`, 1.16의 `versionCode`는 `17`다. Android 8.0(API 26)부터 실행되며 compile SDK는 35, target SDK는 34다.
+- 앱 ID는 `kr.codepocket.app`, 1.17의 `versionCode`는 `18`다. Android 8.0(API 26)부터 실행되며 compile SDK는 35, target SDK는 34다.
 - 네이티브 Android Activity와 Java를 사용한다. Android Gradle Plugin 8.7.3, Java 소스 호환성 8, ZXing Core 3.5.3을 사용한다.
 - Android Studio에서는 저장소 루트의 `settings.gradle`이 있는 폴더를 연다. Android SDK Platform 35를 설치하고 Gradle JDK를 지정한다.
 
@@ -17,7 +17,7 @@ git log -1 --oneline
 ./gradlew :app:assembleRelease
 ```
 
-R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-release.apk`이며, `exportApk` 태스크가 `apk/CodePocket-1.16.apk`로 복사한다. 기기에 기존 배포본이 설치돼 있으면 서명이 달라 덮어쓰기가 거절될 수 있다. 기존 기기의 스캔 기록을 보존하려면 별도 테스트 기기나 에뮬레이터에 설치한다.
+R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-release.apk`이며, `exportApk` 태스크가 `apk/CodePocket-1.17.apk`로 복사한다. 기기에 기존 배포본이 설치돼 있으면 서명이 달라 덮어쓰기가 거절될 수 있다. 기존 기기의 스캔 기록을 보존하려면 별도 테스트 기기나 에뮬레이터에 설치한다.
 
 ## 변경할 기능에서 소스 찾기
 
@@ -62,7 +62,7 @@ R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-relea
 
 ## 새 APK 배포
 
-1. 코드 수정이나 기능 추가 후 `app/build.gradle`에서 `versionCode`를 올리고 `versionName`을 정한다. 1.16 다음 업데이트의 버전 코드는 17보다 커야 한다.
+1. 코드 수정이나 기능 추가 후 `app/build.gradle`에서 `versionCode`를 올리고 `versionName`을 정한다. 1.17 다음 업데이트의 버전 코드는 18보다 커야 한다.
 2. `:app:assembleRelease`를 빌드하면 R8 최적화가 적용된 APK를 생성하고 `exportApk` 태스크가 자동으로 실행되어 `apk/CodePocket-<versionName>.apk` 파일이 함께 생성·갱신된다. 기존 사용자에게 덮어쓰기 업데이트를 제공하려면 같은 앱 ID와 기존 서명 키로 APK를 빌드한다. 저장소 체크아웃에는 배포용 키나 서명 설정이 포함돼 있지 않으므로 기존 키를 가진 환경에서 서명한다.
 3. Android SDK Build Tools의 `apksigner`로 새 APK의 서명과 인증서 지문을 확인한다. 1.13 기준 인증서 SHA-256은 `ff17857a03e8b502ae6f620e92e014443e5e141ff00507a8ecafa1a99f04d4fe`다.
 
