@@ -20,6 +20,7 @@ final class FrontLabel {
     final String serial, date, identifier, direction, color;
     final boolean leftHand;
     private final String payload;
+    private BitMatrix cachedMatrix;
 
     FrontLabel(String raw) {
         payload = raw;
@@ -67,24 +68,30 @@ final class FrontLabel {
     byte[] pdf() throws WriterException { return pdf(false); }
 
     byte[] pdf(boolean thermal) throws WriterException {
-        BitMatrix matrix = Symbol.create(payload,BarcodeFormat.DATA_MATRIX).modules;
-        StringBuilder page = new StringBuilder();
+        BitMatrix matrix = cachedMatrix;
+        if (matrix == null) {
+            matrix = Symbol.create(payload, BarcodeFormat.DATA_MATRIX).modules;
+            cachedMatrix = matrix;
+        }
+        int mw = matrix.getWidth(), mh = matrix.getHeight();
+        StringBuilder page = new StringBuilder(mw * mh * 6 + 512);
         page.append("q\n2.83464567 0 0 2.83464567 0 0 cm\n0 g\n");
         // Keep the thermal dots square and leave blank tape around the finder pattern.
         double dot = 25.4/180;
-        int dotsPerModule = (int)(13.8/(dot*Math.max(matrix.getWidth(),matrix.getHeight())));
+        int dotsPerModule = (int)(13.8/(dot*Math.max(mw,mh)));
         if(dotsPerModule < 2) throw new IllegalArgumentException("24 mm 라벨에 선명하게 인쇄하기에는 원문이 너무 깁니다.");
         double module = dotsPerModule*dot;
-        double x0 = Math.round(((leftHand?32.2:8.8)-matrix.getWidth()*module/2)/dot)*dot;
-        double y0 = Math.round((9.0-matrix.getHeight()*module/2)/dot)*dot;
+        double x0 = Math.round(((leftHand?32.2:8.8)-mw*module/2)/dot)*dot;
+        double y0 = Math.round((9.0-mh*module/2)/dot)*dot;
         if(thermal)y0=Math.max(y0,26*dot);
-        page.append(format("q %.6f 0 0 %.6f %.5f %.5f cm\n",module,module,x0,HEIGHT_MM-y0-matrix.getHeight()*module));
-        for (int y=0;y<matrix.getHeight();y++){
-            for (int x=0;x<matrix.getWidth();){
+        page.append(format("q %.6f 0 0 %.6f %.5f %.5f cm\n",module,module,x0,HEIGHT_MM-y0-mh*module));
+        for (int y=0;y<mh;y++){
+            int pdfY = mh - 1 - y;
+            for (int x=0;x<mw;){
                 if(!matrix.get(x,y)){x++;continue;}
                 int start=x++;
-                while(x<matrix.getWidth() && matrix.get(x,y)) x++;
-                page.append(start).append(' ').append(matrix.getHeight()-1-y).append(' ').append(x-start).append(" 1 re\n");
+                while(x<mw && matrix.get(x,y)) x++;
+                page.append(start).append(' ').append(pdfY).append(' ').append(x-start).append(" 1 re\n");
             }
         }
         page.append("f Q\n");
@@ -101,22 +108,25 @@ final class FrontLabel {
         double size=Math.min(8.8,(columnEnd-tx)/(0.6*serial.length()));
         text(page,serial,tx,thermal?20.5:21.0,size);
         page.append("Q\n");
-        String stream=page.toString();
-        String[] objects={
+        String[] headerObjects={
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             format("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.6f %.6f] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",WIDTH_MM*72/25.4,HEIGHT_MM*72/25.4),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>",
-            "<< /Length "+stream.length()+" >>\nstream\n"+stream+"endstream"
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>"
         };
-        StringBuilder pdf=new StringBuilder("%PDF-1.4\n");
-        int[] offsets=new int[objects.length];
-        for(int i=0;i<objects.length;i++){
-            offsets[i]=pdf.length(); pdf.append(i+1).append(" 0 obj\n").append(objects[i]).append("\nendobj\n");
+        StringBuilder pdf = new StringBuilder(page.length() + 512);
+        pdf.append("%PDF-1.4\n");
+        int[] offsets = new int[5];
+        for (int i = 0; i < headerObjects.length; i++) {
+            offsets[i] = pdf.length();
+            pdf.append(i + 1).append(" 0 obj\n").append(headerObjects[i]).append("\nendobj\n");
         }
-        int xref=pdf.length();
+        offsets[4] = pdf.length();
+        pdf.append("5 0 obj\n<< /Length ").append(page.length()).append(" >>\nstream\n")
+            .append(page).append("endstream\nendobj\n");
+        int xref = pdf.length();
         pdf.append("xref\n0 6\n0000000000 65535 f \n");
-        for(int offset:offsets)pdf.append(format("%010d 00000 n \n",offset));
+        for (int offset : offsets) pdf.append(format("%010d 00000 n \n", offset));
         pdf.append("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n").append(xref).append("\n%%EOF\n");
         return pdf.toString().getBytes(StandardCharsets.US_ASCII);
     }

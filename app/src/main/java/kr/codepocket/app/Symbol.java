@@ -8,6 +8,7 @@ import java.util.regex.Pattern;
 
 final class Symbol {
     private static final Pattern CODE39_PATTERN = Pattern.compile("[0-9A-Z .$/+%-]{1,80}");
+    private static final MultiFormatWriter WRITER = new MultiFormatWriter();
     static final class InputError extends IllegalArgumentException {
         private static final long serialVersionUID = 1L;
         InputError(String message) { super(message); }
@@ -23,20 +24,27 @@ final class Symbol {
         this.linear = linear;
     }
 
+    private static boolean isIso88591(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) > 0xFF) return false;
+        }
+        return true;
+    }
+
     static Symbol create(String text, BarcodeFormat type) throws WriterException {
         if (text.isEmpty()) throw new InputError("내용을 입력해 주세요.");
         Map<EncodeHintType,Object> hints = new EnumMap<>(EncodeHintType.class);
         hints.put(EncodeHintType.MARGIN, 0);
         boolean linear = type != BarcodeFormat.QR_CODE && type != BarcodeFormat.DATA_MATRIX;
         if (type == BarcodeFormat.QR_CODE) hints.put(EncodeHintType.CHARACTER_SET, "UTF-8");
-        if (type == BarcodeFormat.DATA_MATRIX && !java.nio.charset.StandardCharsets.ISO_8859_1.newEncoder().canEncode(text)) {
+        if (type == BarcodeFormat.DATA_MATRIX && !isIso88591(text)) {
             hints.put(EncodeHintType.DATA_MATRIX_COMPACT, true);
             hints.put(EncodeHintType.CHARACTER_SET, "UTF-8");
         }
         if (type == BarcodeFormat.CODE_39 && !CODE39_PATTERN.matcher(text).matches()) {
             throw new InputError("Code 39는 영문 대문자, 숫자, 공백, 기호(- . $ / + %)로 최대 80자까지 입력할 수 있습니다.");
         }
-        BitMatrix modules = new MultiFormatWriter().encode(text, type, 0, 0, hints);
+        BitMatrix modules = WRITER.encode(text, type, 0, 0, hints);
         return new Symbol(modules, linear ? 16 : 4, linear);
     }
 

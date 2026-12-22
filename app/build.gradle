@@ -6,14 +6,15 @@ android {
         applicationId 'kr.codepocket.app'
         minSdk 26
         targetSdk 34
-        versionCode 16
-        versionName '1.15'
+        versionCode 17
+        versionName '1.16'
     }
     buildTypes {
         release {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.debug
         }
     }
     compileOptions {
@@ -24,12 +25,12 @@ android {
 dependencies { implementation 'com.google.zxing:core:3.5.3' }
 
 tasks.register('exportApk', Copy) {
-    dependsOn 'packageDebug'
-    from layout.buildDirectory.file('outputs/apk/debug/app-debug.apk')
+    dependsOn 'packageRelease'
+    from layout.buildDirectory.file('outputs/apk/release/app-release.apk')
     into rootProject.layout.projectDirectory.dir('apk')
     rename { "CodePocket-${android.defaultConfig.versionName}.apk" }
 }
 
-tasks.matching { it.name == 'assembleDebug' }.configureEach {
+tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'exportApk'
 }
