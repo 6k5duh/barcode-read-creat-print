@@ -65,9 +65,11 @@ final class FrontLabel {
             size,x,HEIGHT_MM-baseline,value));
     }
 
-    byte[] pdf() throws WriterException { return pdf(false); }
+    byte[] pdf() throws WriterException { return pdf(180.0, false); }
 
-    byte[] pdf(boolean thermal) throws WriterException {
+    byte[] pdf(boolean thermal) throws WriterException { return pdf(180.0, thermal); }
+
+    byte[] pdf(double dpi, boolean thermal) throws WriterException {
         BitMatrix matrix = cachedMatrix;
         if (matrix == null) {
             matrix = Symbol.create(payload, BarcodeFormat.DATA_MATRIX).modules;
@@ -77,7 +79,7 @@ final class FrontLabel {
         StringBuilder page = new StringBuilder(mw * mh * 6 + 512);
         page.append("q\n2.83464567 0 0 2.83464567 0 0 cm\n0 g\n");
         // Keep the thermal dots square and leave blank tape around the finder pattern.
-        double dot = 25.4/180;
+        double dot = 25.4 / dpi;
         int dotsPerModule = (int)(13.8/(dot*Math.max(mw,mh)));
         if(dotsPerModule < 2) throw new IllegalArgumentException("24 mm 라벨에 선명하게 인쇄하기에는 원문이 너무 깁니다.");
         double module = dotsPerModule*dot;

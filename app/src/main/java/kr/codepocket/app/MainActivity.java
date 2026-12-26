@@ -28,7 +28,7 @@ public class MainActivity extends ThemedActivity {
     private static final int FULL_39 = 5;
     private ScrollView scrollView;
     private LinearLayout body;
-    private Button readTab, createTab;
+    private Button readTab, createTab, refreshPrinterButton;
     private TextView printerStatus;
     private EditText input;
     private Spinner spinner;
@@ -84,7 +84,84 @@ public class MainActivity extends ThemedActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (printerStatus != null) printerStatus.setText(UsbPrintJob.connectionStatus(this));
+        updatePrinterStatus();
+    }
+
+    private void updatePrinterStatus() {
+        UsbPrintJob.Printer printer = UsbPrintJob.selectedPrinter(this);
+        if (printerStatus != null) printerStatus.setText(UsbPrintJob.connectionStatus(this, printer));
+        if (refreshPrinterButton != null) refreshPrinterButton.setContentDescription(printer.shortName + " 연결 상태 갱신");
+    }
+
+    private void choosePrinter() {
+        UsbPrintJob.Printer[] printers = UsbPrintJob.Printer.values();
+        String[] labels = new String[printers.length];
+        for (int i = 0; i < printers.length; i++) labels[i] = printers[i].displayName;
+        int current = UsbPrintJob.selectedPrinter(this).ordinal();
+        showDialog(new AlertDialog.Builder(this)
+            .setTitle("프린터 선택")
+            .setSingleChoiceItems(labels, current, (dialog, choice) -> {
+                dialog.dismiss();
+                if (choice != current) {
+                    UsbPrintJob.setSelectedPrinter(this, printers[choice]);
+                    updatePrinterStatus();
+                    renderTab(false);
+                }
+            })
+            .setNegativeButton("취소", null).create());
+    }
+
+    private void zt411LabelDialog() {
+        ZebraZpl.LabelSpec current = UsbPrintJob.zt411LabelSpec(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(4), dp(24), 0);
+        EditText widthField = dimension(panel, "용지 가로 (mm)", current.widthMm);
+        EditText paperHeightField = dimension(panel, "용지 세로 (mm)", current.paperHeightMm);
+        EditText printHeightField = dimension(panel, "인쇄 세로 (mm)", current.printHeightMm);
+        EditText topOffsetField = dimension(panel, "상단 시작 위치 (mm)", current.topOffsetMm);
+        add(panel, label("DPI는 USB 연결 시 프린터에서 자동 감지됩니다.", 14, muted, false), 8);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("ZT411 라벨 크기")
+            .setView(scroll)
+            .setNeutralButton("기본값", null)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("저장", null).create();
+        showDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            widthField.setText(Integer.toString(ZebraZpl.DEFAULT_WIDTH_MM));
+            paperHeightField.setText(Integer.toString(ZebraZpl.DEFAULT_PAPER_HEIGHT_MM));
+            printHeightField.setText(Integer.toString(ZebraZpl.DEFAULT_PRINT_HEIGHT_MM));
+            topOffsetField.setText(Integer.toString(ZebraZpl.DEFAULT_TOP_OFFSET_MM));
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            ZebraZpl.LabelSpec spec = parseZt411Spec(widthField, paperHeightField, printHeightField, topOffsetField);
+            if (spec == null) return;
+            UsbPrintJob.saveZt411LabelSpec(this, spec);
+            dialog.dismiss();
+            toast("ZT411 라벨 크기 저장됨 · " + spec.summary());
+        });
+    }
+
+    private ZebraZpl.LabelSpec parseZt411Spec(EditText widthField, EditText paperHeightField,
+                                              EditText printHeightField, EditText topOffsetField) {
+        int w, ph, prh, top;
+        try { w = Integer.parseInt(widthField.getText().toString().trim()); }
+        catch (NumberFormatException e) { widthField.setError("정수 mm로 입력해 주세요."); return null; }
+        try { ph = Integer.parseInt(paperHeightField.getText().toString().trim()); }
+        catch (NumberFormatException e) { paperHeightField.setError("정수 mm로 입력해 주세요."); return null; }
+        try { prh = Integer.parseInt(printHeightField.getText().toString().trim()); }
+        catch (NumberFormatException e) { printHeightField.setError("정수 mm로 입력해 주세요."); return null; }
+        try { top = Integer.parseInt(topOffsetField.getText().toString().trim()); }
+        catch (NumberFormatException e) { topOffsetField.setError("정수 mm로 입력해 주세요."); return null; }
+        try {
+            return new ZebraZpl.LabelSpec(w, ph, prh, top);
+        } catch (Symbol.InputError e) {
+            toast(e.getMessage());
+            return null;
+        }
     }
 
     @Override protected void onDestroy() {
@@ -218,10 +295,23 @@ public class MainActivity extends ThemedActivity {
         if (getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)) {
             settings.setBackgroundResource(ripple.resourceId);
         }
-        settings.setOnClickListener(v -> showDialog(new AlertDialog.Builder(this)
-            .setTitle("설정")
-            .setItems(new String[]{"화면 모드"}, (dialog, which) -> chooseTheme())
-            .setNegativeButton("닫기", null).create()));
+        settings.setOnClickListener(v -> {
+            UsbPrintJob.Printer current = UsbPrintJob.selectedPrinter(this);
+            ZebraZpl.LabelSpec spec = UsbPrintJob.zt411LabelSpec(this);
+            String[] items = {
+                "화면 모드",
+                "프린터 선택 · " + current.shortName,
+                "ZT411 라벨 크기 · " + spec.widthMm + "×" + spec.paperHeightMm + " (인쇄 " + spec.printHeightMm + "mm)"
+            };
+            showDialog(new AlertDialog.Builder(this)
+                .setTitle("설정")
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) chooseTheme();
+                    else if (which == 1) choosePrinter();
+                    else zt411LabelDialog();
+                })
+                .setNegativeButton("닫기", null).create());
+        });
         header.addView(settings, new LinearLayout.LayoutParams(dp(48), dp(48)));
         add(container, header, 0);
 
@@ -240,12 +330,12 @@ public class MainActivity extends ThemedActivity {
 
         LinearLayout printerRow = new LinearLayout(this);
         printerRow.setGravity(Gravity.CENTER_VERTICAL);
-        printerStatus = label(UsbPrintJob.connectionStatus(this), 16, ink, false);
+        printerStatus = label("", 16, ink, false);
         printerStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         printerRow.addView(printerStatus, new LinearLayout.LayoutParams(0, -2, 1));
-        Button refresh = button("갱신", false, v -> printerStatus.setText(UsbPrintJob.connectionStatus(this)));
-        refresh.setContentDescription("PT-D600 연결 상태 갱신");
-        printerRow.addView(refresh);
+        refreshPrinterButton = button("갱신", false, v -> updatePrinterStatus());
+        printerRow.addView(refreshPrinterButton);
+        updatePrinterStatus();
         printerRow.setPadding(dp(24), dp(6), dp(24), dp(6));
         root.addView(printerRow, new LinearLayout.LayoutParams(-1, -2));
         frame.addView(root, new FrameLayout.LayoutParams(-1, -1));
@@ -302,7 +392,8 @@ public class MainActivity extends ThemedActivity {
             value.setTextIsSelectable(true); add(body, value, 12);
             QrLink link = QrLink.from(resultType, result);
             if (link != null) add(body, button(link.label, true, v -> link.open(this)), 12);
-            add(body, button("전면 라벨 출력 · PT-D600", true, v -> printFrontLabel()), 12);
+            UsbPrintJob.Printer printer = UsbPrintJob.selectedPrinter(this);
+            add(body, button("전면 라벨 출력 · " + printer.shortName, true, v -> printFrontLabel()), 12);
             add(body, button("전면 바코드 제작", true, v -> frontLabelDialog()), 12);
             int match = -1;
             for (int i = 0; i < TYPES.length; i++) if (TYPES[i].name().equals(resultType)) match = i;
@@ -338,29 +429,55 @@ public class MainActivity extends ThemedActivity {
         final FrontLabel front;
         try { front = resolveFrontLabel(result); }
         catch (IllegalArgumentException e) { toast(e.getMessage()); return; }
-        submitWorker(() -> {
-            Bitmap image = null;
-            try {
-                image = renderLabel(front.pdf(true), true);
-                int[] pixels = new int[D600Raster.WIDTH * D600Raster.HEIGHT];
-                image.getPixels(pixels, 0, D600Raster.WIDTH, 0, 0, D600Raster.WIDTH, D600Raster.HEIGHT);
-                final byte[] raster = D600Raster.encode(pixels);
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    try { UsbPrintJob.start(MainActivity.this, raster); }
-                    catch (IOException e) { toast(e.getMessage()); }
-                });
-            } catch (IllegalArgumentException | IOException e) {
-                final String msg = e.getMessage();
-                runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) toast(msg); });
-            } catch (Exception e) {
-                runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) toast("인쇄할 전면 라벨을 만들 수 없습니다."); });
-            } finally { if (image != null) image.recycle(); }
-        });
+        final UsbPrintJob.Printer printer = UsbPrintJob.selectedPrinter(this);
+        final Context appContext = getApplicationContext();
+        try {
+            if (printer == UsbPrintJob.Printer.ZT411) {
+                final ZebraZpl.LabelSpec spec = UsbPrintJob.zt411LabelSpec(this);
+                UsbPrintJob.start(MainActivity.this, printer, dpi -> buildZebraFrontLabel(appContext, front, spec, dpi));
+            } else {
+                UsbPrintJob.start(MainActivity.this, printer, dpi -> buildBrotherFrontLabel(appContext, front));
+            }
+        } catch (IOException e) {
+            toast(e.getMessage());
+        }
+    }
+
+    private static byte[] buildBrotherFrontLabel(Context context, FrontLabel front) throws Exception {
+        Bitmap image = null;
+        try {
+            image = renderLabel(context, front.pdf(true), true);
+            int[] pixels = new int[D600Raster.WIDTH * D600Raster.HEIGHT];
+            image.getPixels(pixels, 0, D600Raster.WIDTH, 0, 0, D600Raster.WIDTH, D600Raster.HEIGHT);
+            return D600Raster.encode(pixels);
+        } finally {
+            if (image != null) image.recycle();
+        }
+    }
+
+    private static byte[] buildZebraFrontLabel(Context context, FrontLabel front,
+                                               ZebraZpl.LabelSpec spec, int dpi) throws Exception {
+        Bitmap image = null;
+        try {
+            int paperWidthDots = ZebraZpl.mmToDots(spec.widthMm, dpi);
+            int paperHeightDots = ZebraZpl.mmToDots(spec.paperHeightMm, dpi);
+            int printHeightDots = ZebraZpl.mmToDots(spec.printHeightMm, dpi);
+            int originY = ZebraZpl.mmToDots(spec.topOffsetMm, dpi);
+            image = renderPdfToBitmap(context, front.pdf(dpi, false), paperWidthDots, printHeightDots, dpi);
+            int[] pixels = new int[paperWidthDots * printHeightDots];
+            image.getPixels(pixels, 0, paperWidthDots, 0, 0, paperWidthDots, printHeightDots);
+            return ZebraZpl.encodeGraphic(pixels, paperWidthDots, printHeightDots, paperWidthDots, paperHeightDots, 0, originY);
+        } finally {
+            if (image != null) image.recycle();
+        }
     }
 
     private Bitmap renderLabel(byte[] pdf, boolean print) throws IOException {
-        File file = File.createTempFile("front-label-", ".pdf", getCacheDir());
+        return renderLabel(this, pdf, print);
+    }
+
+    private static Bitmap renderLabel(Context context, byte[] pdf, boolean print) throws IOException {
+        File file = File.createTempFile("front-label-", ".pdf", context.getCacheDir());
         try {
             try (FileOutputStream out = new FileOutputStream(file)) { out.write(pdf); }
             try (android.os.ParcelFileDescriptor fd = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
@@ -375,6 +492,30 @@ public class MainActivity extends ThemedActivity {
                 scale.setScale(factor, factor);
                 if (print) scale.postTranslate(0, -21); // 24 mm spans 170 dots, with 128 printable in the middle.
                 page.render(image, null, scale, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+                return image;
+            }
+        } finally { file.delete(); }
+    }
+
+    private static Bitmap renderPdfToBitmap(Context context, byte[] pdf, int width, int height, int dpi) throws IOException {
+        File file = File.createTempFile("front-label-zpl-", ".pdf", context.getCacheDir());
+        try {
+            try (FileOutputStream out = new FileOutputStream(file)) { out.write(pdf); }
+            try (android.os.ParcelFileDescriptor fd = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+                 android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(fd);
+                 android.graphics.pdf.PdfRenderer.Page page = renderer.openPage(0)) {
+                Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                image.eraseColor(Color.WHITE);
+                float pdfDotsW = FrontLabel.WIDTH_MM * dpi / 25.4f;
+                float pdfDotsH = FrontLabel.HEIGHT_MM * dpi / 25.4f;
+                float fit = Math.min(1f, Math.min(width / pdfDotsW, height / pdfDotsH));
+                float scaleFactor = (dpi / 72f) * fit;
+                float dx = Math.round((width - pdfDotsW * fit) / 2f);
+                float dy = Math.round((height - pdfDotsH * fit) / 2f);
+                Matrix matrix = new Matrix();
+                matrix.setScale(scaleFactor, scaleFactor);
+                matrix.postTranslate(dx, dy);
+                page.render(image, null, matrix, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
                 return image;
             }
         } finally { file.delete(); }
@@ -399,7 +540,7 @@ public class MainActivity extends ThemedActivity {
                     frontDialogPending = false;
                     if (isFinishing() || isDestroyed()) { preview.recycle(); return; }
                     if (raw.equals(cachedFrontRaw)) cachedFrontPdf = pdf;
-                    LinearLayout panel = new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(16), dp(10), dp(16), 0);
+                    LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(dp(16), dp(10), dp(16), 0);
                     ImageView view = new ImageView(this); view.setAdjustViewBounds(true); view.setImageBitmap(preview);
                     view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                         @Override public void onViewAttachedToWindow(View v) {}
@@ -409,7 +550,11 @@ public class MainActivity extends ThemedActivity {
                         }
                     });
                     view.setContentDescription(front.serial + " " + front.direction + " " + front.color); add(panel, view, 0);
-                    add(panel, label("테이프 폭 24 mm · 길이 41 mm", 16, ink, true), 10);
+                    UsbPrintJob.Printer currentPrinter = UsbPrintJob.selectedPrinter(this);
+                    String sizeNote = currentPrinter == UsbPrintJob.Printer.ZT411
+                        ? "PDF 41 × 24 mm · ZT411 " + UsbPrintJob.zt411LabelSpec(this).summary()
+                        : "테이프 폭 24 mm · 길이 41 mm";
+                    add(panel, label(sizeNote, 16, ink, true), 10);
                     add(panel, label("실물 크기로 인쇄하려면 PDF를 선택하고 배율을 100%로 설정하세요.", 14, muted, false), 4);
                     Spinner files = new Spinner(this);
                     String[] types = {"PDF (실물 크기)", "PNG", "JPG"};
@@ -525,7 +670,11 @@ public class MainActivity extends ThemedActivity {
                 });
                 add(body, show, 8);
             }
-            add(body, button("PT-D600 출력 · 길이 설정", true, v -> printGeneratedDialog()), 12);
+            UsbPrintJob.Printer printer = UsbPrintJob.selectedPrinter(this);
+            String printBtnText = printer == UsbPrintJob.Printer.ZT411
+                ? "ZT411 출력 · 라벨 설정"
+                : "PT-D600 출력 · 길이 설정";
+            add(body, button(printBtnText, true, v -> printGeneratedDialog()), 12);
             add(body, button("이미지 저장", false, v -> exportDialog()), 12);
         }
     }
@@ -563,11 +712,15 @@ public class MainActivity extends ThemedActivity {
     private void printGeneratedDialog() {
         final Symbol target = symbol;
         if (target == null) return;
-        LinearLayout panel = new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(24), 0, dp(24), 0);
+        if (UsbPrintJob.selectedPrinter(this) == UsbPrintJob.Printer.ZT411) {
+            printGeneratedZebraDialog(target);
+            return;
+        }
+        LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(dp(24), 0, dp(24), 0);
         int minimum = D600Raster.minLength(target);
         EditText length = dimension(panel, "라벨 길이 (mm)", Math.max(minimum, getPreferences(MODE_PRIVATE).getInt("printLength", 41)));
         add(panel, label("24 mm 테이프 · " + minimum + "~999 mm", 14, muted, false), 4);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(FORMATS[rendered] + " 출력").setView(panel)
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(FORMATS[rendered] + " 출력 · PT-D600").setView(panel)
             .setNegativeButton("취소", null).setPositiveButton("출력", null).create();
         showDialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -579,33 +732,78 @@ public class MainActivity extends ThemedActivity {
             final String text = caption();
             getPreferences(MODE_PRIVATE).edit().putInt("printLength", mm).apply();
             dialog.dismiss();
-            submitWorker(() -> {
-                Bitmap page = null;
-                try {
-                    int height = D600Raster.HEIGHT, band = text.isEmpty() ? 0 : captionBand(height);
-                    int[] pixels = D600Raster.generatedPixels(target, mm, height - band);
-                    int width = pixels.length / height;
-                    if (band > 0) {
-                        page = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                        page.setPixels(pixels, 0, width, 0, 0, width, height);
-                        drawCaption(page, text, band);
-                        page.getPixels(pixels, 0, width, 0, 0, width, height);
+            try {
+                UsbPrintJob.start(MainActivity.this, UsbPrintJob.Printer.PT_D600, dpi -> {
+                    Bitmap page = null;
+                    try {
+                        int height = D600Raster.HEIGHT, band = text.isEmpty() ? 0 : captionBand(height);
+                        int[] pixels = D600Raster.generatedPixels(target, mm, height - band);
+                        int width = pixels.length / height;
+                        if (band > 0) {
+                            page = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                            page.setPixels(pixels, 0, width, 0, 0, width, height);
+                            drawCaption(page, text, band);
+                            page.getPixels(pixels, 0, width, 0, 0, width, height);
+                        }
+                        return D600Raster.encode(pixels, width);
+                    } finally {
+                        if (page != null) page.recycle();
                     }
-                    final byte[] raster = D600Raster.encode(pixels, width);
-                    runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        try { UsbPrintJob.start(MainActivity.this, raster); }
-                        catch (IOException e) { toast(e.getMessage()); }
-                    });
-                } catch (IllegalArgumentException e) {
-                    final String msg = e.getMessage();
-                    runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) toast(msg); });
-                } catch (Exception | OutOfMemoryError e) {
-                    runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) toast("인쇄 데이터를 만들 수 없습니다."); });
-                } finally {
-                    if (page != null) page.recycle();
-                }
-            });
+                });
+            } catch (IOException e) {
+                toast(e.getMessage());
+            }
+        });
+    }
+
+    private void printGeneratedZebraDialog(Symbol target) {
+        ZebraZpl.LabelSpec current = UsbPrintJob.zt411LabelSpec(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(4), dp(24), 0);
+        EditText widthField = dimension(panel, "용지 가로 (mm)", current.widthMm);
+        EditText paperHeightField = dimension(panel, "용지 세로 (mm)", current.paperHeightMm);
+        EditText printHeightField = dimension(panel, "인쇄 세로 (mm)", current.printHeightMm);
+        EditText topOffsetField = dimension(panel, "상단 시작 위치 (mm)", current.topOffsetMm);
+        add(panel, label("DPI는 USB 연결 시 자동 감지됩니다.", 14, muted, false), 8);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle(FORMATS[rendered] + " 출력 · ZT411")
+            .setView(scroll)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("출력", null).create();
+        showDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            final ZebraZpl.LabelSpec spec = parseZt411Spec(widthField, paperHeightField, printHeightField, topOffsetField);
+            if (spec == null) return;
+            final String text = caption();
+            UsbPrintJob.saveZt411LabelSpec(this, spec);
+            dialog.dismiss();
+            try {
+                UsbPrintJob.start(MainActivity.this, UsbPrintJob.Printer.ZT411, dpi -> {
+                    Bitmap page = null;
+                    try {
+                        int width = ZebraZpl.mmToDots(spec.widthMm, dpi);
+                        int printHeight = ZebraZpl.mmToDots(spec.printHeightMm, dpi);
+                        int paperHeight = ZebraZpl.mmToDots(spec.paperHeightMm, dpi);
+                        int originY = ZebraZpl.mmToDots(spec.topOffsetMm, dpi);
+                        int band = text.isEmpty() ? 0 : Math.max(10, Math.min(printHeight / 4, dpi / 3));
+                        int[] pixels = ZebraZpl.generatedPixels(target, spec, dpi, printHeight - band);
+                        if (band > 0) {
+                            page = Bitmap.createBitmap(width, printHeight, Bitmap.Config.ARGB_8888);
+                            page.setPixels(pixels, 0, width, 0, 0, width, printHeight);
+                            drawCaption(page, text, band);
+                            page.getPixels(pixels, 0, width, 0, 0, width, printHeight);
+                        }
+                        return ZebraZpl.encodeGraphic(pixels, width, printHeight, width, paperHeight, 0, originY);
+                    } finally {
+                        if (page != null) page.recycle();
+                    }
+                });
+            } catch (IOException e) {
+                toast(e.getMessage());
+            }
         });
     }
 
