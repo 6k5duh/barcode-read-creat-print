@@ -31,6 +31,11 @@ final class UsbPrintJob {
         byte[] build(int dpi) throws Exception;
     }
 
+    @FunctionalInterface
+    interface BatchJobBuilder {
+        List<byte[]> buildAll(int dpi) throws Exception;
+    }
+
     private static final String PREFS = "printer";
     private static final int BROTHER_VID = 0x04f9, PT_D600_PID = 0x2074;
     private static final int ZEBRA_VID = 0x0a5f, ZT411_PID = 0x0172;
@@ -40,7 +45,7 @@ final class UsbPrintJob {
     private final UsbManager manager;
     private final UsbDevice device;
     private final Printer printer;
-    private final JobBuilder jobBuilder;
+    private final BatchJobBuilder jobBuilder;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     static Printer selectedPrinter(Context context) {
@@ -74,6 +79,16 @@ final class UsbPrintJob {
             .putInt("zt411PrintHeightMm", spec.printHeightMm)
             .putInt("zt411TopOffsetMm", spec.topOffsetMm)
             .apply();
+    }
+
+    static int ptD600LengthMm(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (prefs.contains("ptD600LengthMm")) return prefs.getInt("ptD600LengthMm", 41);
+        return context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE).getInt("printLength", 41);
+    }
+
+    static void savePtD600LengthMm(Context context, int lengthMm) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("ptD600LengthMm", lengthMm).apply();
     }
 
     private static boolean hasBulkOutPrinterInterface(UsbDevice device) {
@@ -128,6 +143,10 @@ final class UsbPrintJob {
     }
 
     static void start(Context context, Printer printer, JobBuilder jobBuilder) throws IOException {
+        startBatch(context, printer, dpi -> java.util.Collections.singletonList(jobBuilder.build(dpi)));
+    }
+
+    static void startBatch(Context context, Printer printer, BatchJobBuilder jobBuilder) throws IOException {
         UsbManager manager = context.getSystemService(UsbManager.class);
         if (manager == null) throw new IOException("이 기기에서 USB 서비스를 사용할 수 없습니다.");
         List<UsbDevice> printers = attachedPrinters(manager, printer);
@@ -148,7 +167,7 @@ final class UsbPrintJob {
         }
     }
 
-    private UsbPrintJob(Context context, UsbManager manager, UsbDevice device, Printer printer, JobBuilder jobBuilder) {
+    private UsbPrintJob(Context context, UsbManager manager, UsbDevice device, Printer printer, BatchJobBuilder jobBuilder) {
         this.context = context;
         this.manager = manager;
         this.device = device;
@@ -230,17 +249,20 @@ final class UsbPrintJob {
                 if (!connection.claimInterface(port, true))
                     throw new IOException("다른 앱의 프린터 연결을 종료한 후 다시 시도해 주세요.");
                 try {
-                    write(connection, out, new byte[]{27, 105, 83});
-                    byte[] state = awaitStatus(connection, in, 0, 4000);
-                    if (state[19] != 0) throw new IOException("프린터가 사용 중입니다.");
-                    if (state[10] != 24) throw new IOException("24 mm 테이프를 장착해 주세요.");
-                    byte[] job = jobBuilder.build(180);
-                    write(connection, out, job);
-                    awaitStatus(connection, in, 1, 25000);
+                    List<byte[]> jobs = jobBuilder.buildAll(180);
+                    if (jobs == null || jobs.isEmpty()) throw new IOException("출력할 라벨이 없습니다.");
+                    for (int idx = 0; idx < jobs.size(); idx++) {
+                        write(connection, out, new byte[]{27, 105, 83});
+                        byte[] state = awaitStatus(connection, in, 0, 4000);
+                        if (state[19] != 0) throw new IOException("프린터가 사용 중입니다.");
+                        if (state[10] != 24) throw new IOException("24 mm 테이프를 장착해 주세요.");
+                        write(connection, out, jobs.get(idx));
+                        awaitStatus(connection, in, 1, 25000);
+                    }
+                    return "PT-D600이 라벨 " + jobs.size() + "장 출력 완료를 보고했습니다.";
                 } finally {
                     connection.releaseInterface(port);
                 }
-                return "PT-D600이 라벨 1장 출력 완료를 보고했습니다.";
             }
             throw new IOException("PT-D600 USB 인쇄 인터페이스를 찾지 못했습니다.");
         } finally {
@@ -298,12 +320,15 @@ final class UsbPrintJob {
                         if (err != null) throw new IOException(err);
                     }
                 }
-                byte[] zpl = jobBuilder.build(dpi);
-                write(connection, out, zpl);
+                List<byte[]> jobs = jobBuilder.buildAll(dpi);
+                if (jobs == null || jobs.isEmpty()) throw new IOException("출력할 라벨이 없습니다.");
+                for (int idx = 0; idx < jobs.size(); idx++) {
+                    write(connection, out, jobs.get(idx));
+                }
                 String dpiLabel = (dpiDetected ? "" : "기본 ") + dpi + " dpi";
                 if (in != null && statusSupported) {
                     SystemClock.sleep(200);
-                    long end = SystemClock.elapsedRealtime() + 15000;
+                    long end = SystemClock.elapsedRealtime() + 15000L + (jobs.size() - 1) * 5000L;
                     while (SystemClock.elapsedRealtime() < end) {
                         write(connection, out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
                         ZebraZpl.HostStatus status = ZebraZpl.parseHostStatus(readZebraResponse(connection, in, 3, 1500));
@@ -311,12 +336,12 @@ final class UsbPrintJob {
                         String err = status.errorMessage();
                         if (err != null) throw new IOException(err);
                         if (status.idle()) {
-                            return "ZT411 (" + dpiLabel + ")이 라벨 1장 출력을 완료했습니다.";
+                            return "ZT411 (" + dpiLabel + ")이 라벨 " + jobs.size() + "장 출력을 완료했습니다.";
                         }
                         SystemClock.sleep(150);
                     }
                 }
-                return "ZT411 (" + dpiLabel + ")로 라벨 1장을 전송했습니다.";
+                return "ZT411 (" + dpiLabel + ")로 라벨 " + jobs.size() + "장을 전송했습니다.";
             } finally {
                 connection.releaseInterface(chosen);
             }

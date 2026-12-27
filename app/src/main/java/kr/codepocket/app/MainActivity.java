@@ -422,7 +422,7 @@ public class MainActivity extends ThemedActivity {
     }
 
     private Bitmap labelPreview(byte[] pdf) throws IOException {
-        return renderLabel(pdf, false);
+        return PrintJobs.renderBrotherPdf(this, pdf, false);
     }
 
     private void printFrontLabel() {
@@ -434,91 +434,13 @@ public class MainActivity extends ThemedActivity {
         try {
             if (printer == UsbPrintJob.Printer.ZT411) {
                 final ZebraZpl.LabelSpec spec = UsbPrintJob.zt411LabelSpec(this);
-                UsbPrintJob.start(MainActivity.this, printer, dpi -> buildZebraFrontLabel(appContext, front, spec, dpi));
+                UsbPrintJob.start(MainActivity.this, printer, dpi -> PrintJobs.zebraFrontLabel(appContext, front, spec, dpi));
             } else {
-                UsbPrintJob.start(MainActivity.this, printer, dpi -> buildBrotherFrontLabel(appContext, front));
+                UsbPrintJob.start(MainActivity.this, printer, dpi -> PrintJobs.brotherFrontLabel(appContext, front));
             }
         } catch (IOException e) {
             toast(e.getMessage());
         }
-    }
-
-    private static byte[] buildBrotherFrontLabel(Context context, FrontLabel front) throws Exception {
-        Bitmap image = null;
-        try {
-            image = renderLabel(context, front.pdf(true), true);
-            int[] pixels = new int[D600Raster.WIDTH * D600Raster.HEIGHT];
-            image.getPixels(pixels, 0, D600Raster.WIDTH, 0, 0, D600Raster.WIDTH, D600Raster.HEIGHT);
-            return D600Raster.encode(pixels);
-        } finally {
-            if (image != null) image.recycle();
-        }
-    }
-
-    private static byte[] buildZebraFrontLabel(Context context, FrontLabel front,
-                                               ZebraZpl.LabelSpec spec, int dpi) throws Exception {
-        Bitmap image = null;
-        try {
-            int paperWidthDots = ZebraZpl.mmToDots(spec.widthMm, dpi);
-            int paperHeightDots = ZebraZpl.mmToDots(spec.paperHeightMm, dpi);
-            int printHeightDots = ZebraZpl.mmToDots(spec.printHeightMm, dpi);
-            int originY = ZebraZpl.mmToDots(spec.topOffsetMm, dpi);
-            image = renderPdfToBitmap(context, front.pdf(dpi, false), paperWidthDots, printHeightDots, dpi);
-            int[] pixels = new int[paperWidthDots * printHeightDots];
-            image.getPixels(pixels, 0, paperWidthDots, 0, 0, paperWidthDots, printHeightDots);
-            return ZebraZpl.encodeGraphic(pixels, paperWidthDots, printHeightDots, paperWidthDots, paperHeightDots, 0, originY);
-        } finally {
-            if (image != null) image.recycle();
-        }
-    }
-
-    private Bitmap renderLabel(byte[] pdf, boolean print) throws IOException {
-        return renderLabel(this, pdf, print);
-    }
-
-    private static Bitmap renderLabel(Context context, byte[] pdf, boolean print) throws IOException {
-        File file = File.createTempFile("front-label-", ".pdf", context.getCacheDir());
-        try {
-            try (FileOutputStream out = new FileOutputStream(file)) { out.write(pdf); }
-            try (android.os.ParcelFileDescriptor fd = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
-                 android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(fd);
-                 android.graphics.pdf.PdfRenderer.Page page = renderer.openPage(0)) {
-                int width = print ? D600Raster.WIDTH : FrontLabel.WIDTH_MM * 24;
-                int height = print ? D600Raster.HEIGHT : FrontLabel.HEIGHT_MM * 24;
-                Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                image.eraseColor(Color.WHITE);
-                Matrix scale = new Matrix();
-                float factor = print ? 180f / 72 : 24 * 25.4f / 72;
-                scale.setScale(factor, factor);
-                if (print) scale.postTranslate(0, -21); // 24 mm spans 170 dots, with 128 printable in the middle.
-                page.render(image, null, scale, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
-                return image;
-            }
-        } finally { file.delete(); }
-    }
-
-    private static Bitmap renderPdfToBitmap(Context context, byte[] pdf, int width, int height, int dpi) throws IOException {
-        File file = File.createTempFile("front-label-zpl-", ".pdf", context.getCacheDir());
-        try {
-            try (FileOutputStream out = new FileOutputStream(file)) { out.write(pdf); }
-            try (android.os.ParcelFileDescriptor fd = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
-                 android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(fd);
-                 android.graphics.pdf.PdfRenderer.Page page = renderer.openPage(0)) {
-                Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                image.eraseColor(Color.WHITE);
-                float pdfDotsW = FrontLabel.WIDTH_MM * dpi / 25.4f;
-                float pdfDotsH = FrontLabel.HEIGHT_MM * dpi / 25.4f;
-                float fit = Math.min(1f, Math.min(width / pdfDotsW, height / pdfDotsH));
-                float scaleFactor = (dpi / 72f) * fit;
-                float dx = Math.round((width - pdfDotsW * fit) / 2f);
-                float dy = Math.round((height - pdfDotsH * fit) / 2f);
-                Matrix matrix = new Matrix();
-                matrix.setScale(scaleFactor, scaleFactor);
-                matrix.postTranslate(dx, dy);
-                page.render(image, null, matrix, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
-                return image;
-            }
-        } finally { file.delete(); }
     }
 
     private void frontLabelDialog() {
@@ -688,25 +610,7 @@ public class MainActivity extends ThemedActivity {
 
     private String caption() {
         if (!is39(rendered) || !getPreferences(MODE_PRIVATE).getBoolean("caption39", false)) return "";
-        StringBuilder visible = new StringBuilder(generated.length());
-        for (int i = 0; i < generated.length(); i++) {
-            char c = generated.charAt(i);
-            if (c < 32) visible.append((char) (0x2400 + c));
-            else visible.append(c == 127 ? '␡' : c);
-        }
-        return visible.toString();
-    }
-
-    private static int captionBand(int height) { return Math.max(10, Math.min(height / 4, 64)); }
-
-    private static void drawCaption(Bitmap image, String caption, int band) {
-        int w = image.getWidth(), h = image.getHeight();
-        Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
-        ink.setColor(Color.BLACK); ink.setTextAlign(Paint.Align.CENTER); ink.setTypeface(Typeface.MONOSPACE);
-        ink.setTextSize(band * 0.78f);
-        float measured = ink.measureText(caption);
-        if (measured > w * 0.92f) ink.setTextSize(ink.getTextSize() * w * 0.92f / measured);
-        new Canvas(image).drawText(caption, w / 2f, h - band / 2f - (ink.ascent() + ink.descent()) / 2, ink);
+        return PrintJobs.visibleCaption(generated);
     }
 
     private void printGeneratedDialog() {
@@ -718,7 +622,7 @@ public class MainActivity extends ThemedActivity {
         }
         LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(dp(24), 0, dp(24), 0);
         int minimum = D600Raster.minLength(target);
-        EditText length = dimension(panel, "라벨 길이 (mm)", Math.max(minimum, getPreferences(MODE_PRIVATE).getInt("printLength", 41)));
+        EditText length = dimension(panel, "라벨 길이 (mm)", Math.max(minimum, UsbPrintJob.ptD600LengthMm(this)));
         add(panel, label("24 mm 테이프 · " + minimum + "~999 mm", 14, muted, false), 4);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(FORMATS[rendered] + " 출력 · PT-D600").setView(panel)
             .setNegativeButton("취소", null).setPositiveButton("출력", null).create();
@@ -730,26 +634,11 @@ public class MainActivity extends ThemedActivity {
             try { D600Raster.validateLength(target, mm); }
             catch (Symbol.InputError e) { length.setError(e.getMessage()); return; }
             final String text = caption();
-            getPreferences(MODE_PRIVATE).edit().putInt("printLength", mm).apply();
+            UsbPrintJob.savePtD600LengthMm(this, mm);
             dialog.dismiss();
             try {
-                UsbPrintJob.start(MainActivity.this, UsbPrintJob.Printer.PT_D600, dpi -> {
-                    Bitmap page = null;
-                    try {
-                        int height = D600Raster.HEIGHT, band = text.isEmpty() ? 0 : captionBand(height);
-                        int[] pixels = D600Raster.generatedPixels(target, mm, height - band);
-                        int width = pixels.length / height;
-                        if (band > 0) {
-                            page = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                            page.setPixels(pixels, 0, width, 0, 0, width, height);
-                            drawCaption(page, text, band);
-                            page.getPixels(pixels, 0, width, 0, 0, width, height);
-                        }
-                        return D600Raster.encode(pixels, width);
-                    } finally {
-                        if (page != null) page.recycle();
-                    }
-                });
+                UsbPrintJob.start(MainActivity.this, UsbPrintJob.Printer.PT_D600,
+                    dpi -> PrintJobs.brotherSymbol(target, mm, text));
             } catch (IOException e) {
                 toast(e.getMessage());
             }
@@ -781,26 +670,8 @@ public class MainActivity extends ThemedActivity {
             UsbPrintJob.saveZt411LabelSpec(this, spec);
             dialog.dismiss();
             try {
-                UsbPrintJob.start(MainActivity.this, UsbPrintJob.Printer.ZT411, dpi -> {
-                    Bitmap page = null;
-                    try {
-                        int width = ZebraZpl.mmToDots(spec.widthMm, dpi);
-                        int printHeight = ZebraZpl.mmToDots(spec.printHeightMm, dpi);
-                        int paperHeight = ZebraZpl.mmToDots(spec.paperHeightMm, dpi);
-                        int originY = ZebraZpl.mmToDots(spec.topOffsetMm, dpi);
-                        int band = text.isEmpty() ? 0 : Math.max(10, Math.min(printHeight / 4, dpi / 3));
-                        int[] pixels = ZebraZpl.generatedPixels(target, spec, dpi, printHeight - band);
-                        if (band > 0) {
-                            page = Bitmap.createBitmap(width, printHeight, Bitmap.Config.ARGB_8888);
-                            page.setPixels(pixels, 0, width, 0, 0, width, printHeight);
-                            drawCaption(page, text, band);
-                            page.getPixels(pixels, 0, width, 0, 0, width, printHeight);
-                        }
-                        return ZebraZpl.encodeGraphic(pixels, width, printHeight, width, paperHeight, 0, originY);
-                    } finally {
-                        if (page != null) page.recycle();
-                    }
-                });
+                UsbPrintJob.start(MainActivity.this, UsbPrintJob.Printer.ZT411,
+                    dpi -> PrintJobs.zebraSymbol(target, spec, text, dpi));
             } catch (IOException e) {
                 toast(e.getMessage());
             }
@@ -823,7 +694,7 @@ public class MainActivity extends ThemedActivity {
 
     private static Bitmap draw(Symbol code, int width, int height, String caption) {
         Symbol.Layout layout = code.fit(width, height);
-        int band = caption.isEmpty() ? 0 : captionBand(height);
+        int band = caption.isEmpty() ? 0 : PrintJobs.captionBand(height);
         Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565);
         int mw = code.modules.getWidth(), mh = code.modules.getHeight();
         if (code.linear) {
@@ -859,7 +730,7 @@ public class MainActivity extends ThemedActivity {
                 }
             }
         }
-        if (band > 0) drawCaption(image, caption, band);
+        if (band > 0) PrintJobs.drawCaption(image, caption, band);
         return image;
     }
 

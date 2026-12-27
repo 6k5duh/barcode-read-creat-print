@@ -1,12 +1,12 @@
 # 코드포켓 · 개발 인수인계
 
-코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600과 Zebra ZT411에 USB OTG로 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.18**을 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.18 APK](apk/CodePocket-1.18.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
+코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600과 Zebra ZT411에 USB OTG로 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.19**를 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.19 APK](apk/CodePocket-1.19.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
 
 코드 읽기·코드 만들기 화면 하단에는 선택한 프린터(PT-D600 / ZT411)의 USB 연결 상태와 갱신 버튼이 고정되어 있다. 케이블을 연결하거나 분리한 뒤 **갱신**을 누르면 현재 장치 목록을 다시 읽는다. 프린터 선택과 ZT411 라벨 크기는 우측 상단 톱니바퀴의 **설정**에서 변경한다. USB 권한, 테이프/용지 상태와 프린터 응답은 출력 시 확인한다.
 
 ## 개발 환경과 첫 빌드
 
-- 앱 ID는 `kr.codepocket.app`, 1.18의 `versionCode`는 `19`다. Android 8.0(API 26)부터 실행되며 compile SDK는 35, target SDK는 34다.
+- 앱 ID는 `kr.codepocket.app`, 1.19의 `versionCode`는 `20`다. Android 8.0(API 26)부터 실행되며 compile SDK는 35, target SDK는 34다.
 - 네이티브 Android Activity와 Java를 사용한다. Android Gradle Plugin 8.7.3, Java 소스 호환성 8, ZXing Core 3.5.3을 사용한다.
 - Android Studio에서는 저장소 루트의 `settings.gradle`이 있는 폴더를 연다. Android SDK Platform 35를 설치하고 Gradle JDK를 지정한다.
 
@@ -17,7 +17,7 @@ git log -1 --oneline
 ./gradlew :app:assembleRelease
 ```
 
-R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-release.apk`이며, `exportApk` 태스크가 `apk/CodePocket-1.18.apk`로 복사한다. 기기에 기존 배포본이 설치돼 있으면 서명이 달라 덮어쓰기가 거절될 수 있다. 기존 기기의 스캔 기록을 보존하려면 별도 테스트 기기나 에뮬레이터에 설치한다.
+R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-release.apk`이며, `exportApk` 태스크가 `apk/CodePocket-1.19.apk`로 복사한다. 기기에 기존 배포본이 설치돼 있으면 서명이 달라 덮어쓰기가 거절될 수 있다. 기존 기기의 스캔 기록을 보존하려면 별도 테스트 기기나 에뮬레이터에 설치한다.
 
 ## 변경할 기능에서 소스 찾기
 
@@ -25,7 +25,7 @@ R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-relea
 | --- | --- |
 | 화면, 설정, 저장 | [MainActivity](app/src/main/java/kr/codepocket/app/MainActivity.java)에서 읽기·만들기 탭, PNG/JPG 저장, 전면 라벨 PDF 저장, USB 출력 버튼, 뒤로가기 1초 내 2회 종료 안내를 연결한다. 톱니바퀴의 **설정**에서 [ThemedActivity](app/src/main/java/kr/codepocket/app/ThemedActivity.java)의 화면 모드(시스템·일반·다크), 프린터 선택(PT-D600 / ZT411), ZT411 라벨 크기를 관리한다. |
 | 판독과 기록 | [ScanActivity](app/src/main/java/kr/codepocket/app/ScanActivity.java)가 카메라 프레임을 전달한다. [ScanDecoder](app/src/main/java/kr/codepocket/app/ScanDecoder.java)는 Data Matrix를 먼저 찾고, 기본 모드에서 다른 형식은 세 프레임 연속으로 값과 종류가 일치할 때 채택한다. 전용 모드는 Data Matrix만 읽는다. |
-| 기록 삭제 및 링크 | [ScanHistory](app/src/main/java/kr/codepocket/app/ScanHistory.java)는 SQLite에 이미지·종류·원문·시각을 저장한다. [HistoryActivity](app/src/main/java/kr/codepocket/app/HistoryActivity.java)는 행 ID로 선택 삭제한다. [QrLink](app/src/main/java/kr/codepocket/app/QrLink.java)는 결과와 기록 상세에서 QR 링크를 외부 앱에 전달한다. |
+| 기록 삭제, 출력 및 링크 | [ScanHistory](app/src/main/java/kr/codepocket/app/ScanHistory.java)는 SQLite에 이미지·종류·원문·시각을 저장한다. [HistoryActivity](app/src/main/java/kr/codepocket/app/HistoryActivity.java)는 행 ID로 선택 삭제 및 체크박스 선택 출력·상세 화면 바로 출력(전면 라벨/바코드)을 지원한다. [QrLink](app/src/main/java/kr/codepocket/app/QrLink.java)는 결과와 기록 상세에서 QR 링크를 외부 앱에 전달한다. |
 | 코드 생성 | [Symbol](app/src/main/java/kr/codepocket/app/Symbol.java)이 QR, Data Matrix, Code 128, EAN-13, Code 39를 생성한다. 앱의 CODE39FIVE 메뉴는 [Full ASCII Code 39](app/src/main/java/kr/codepocket/app/Extended39.java)로 구현했다. 별표·소문자가 든 값을 다시 읽으려면 Full ASCII 해석을 켠다. 하단 텍스트는 변환 전 입력값이다. |
 | 부품 전면 라벨 | [FrontLabel](app/src/main/java/kr/codepocket/app/FrontLabel.java)이 형식 06 원문을 파싱하고 41 × 24 mm PDF를 만든다. 원문 전체를 Data Matrix에 다시 담고 세부 정보와 큰 S값을 옆에 인쇄한다. |
 | PT-D600 / ZT411 출력 | [D600Raster](app/src/main/java/kr/codepocket/app/D600Raster.java)가 PT-D600용 180 dpi·128도트 래스터를 만들고, [ZebraZpl](app/src/main/java/kr/codepocket/app/ZebraZpl.java)이 Zebra ZT411용 ZPL II(`^GFA`)와 `~HI`(DPI 자동 감지)/`~HS` 상태 파싱을 담당한다. [UsbPrintJob](app/src/main/java/kr/codepocket/app/UsbPrintJob.java)이 USB OTG 권한, 프린터 선택/라벨 크기 저장, 전송 및 완료 응답을 처리한다. ZT411 기본 라벨 크기는 용지 55×41 mm(인쇄 세로 25 mm, 상단 시작 0 mm)이며 설정에서 수정할 수 있다. |
@@ -62,7 +62,7 @@ R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-relea
 
 ## 새 APK 배포
 
-1. 코드 수정이나 기능 추가 후 `app/build.gradle`에서 `versionCode`를 올리고 `versionName`을 정한다. 1.18 다음 업데이트의 버전 코드는 19보다 커야 한다.
+1. 코드 수정이나 기능 추가 후 `app/build.gradle`에서 `versionCode`를 올리고 `versionName`을 정한다. 1.19 다음 업데이트의 버전 코드는 20보다 커야 한다.
 2. `:app:assembleRelease`를 빌드하면 R8 최적화가 적용된 APK를 생성하고 `exportApk` 태스크가 자동으로 실행되어 `apk/CodePocket-<versionName>.apk` 파일이 함께 생성·갱신된다. 기존 사용자에게 덮어쓰기 업데이트를 제공하려면 같은 앱 ID와 기존 서명 키로 APK를 빌드한다. 저장소 체크아웃에는 배포용 키나 서명 설정이 포함돼 있지 않으므로 기존 키를 가진 환경에서 서명한다.
 3. Android SDK Build Tools의 `apksigner`로 새 APK의 서명과 인증서 지문을 확인한다. 1.13 기준 인증서 SHA-256은 `ff17857a03e8b502ae6f620e92e014443e5e141ff00507a8ecafa1a99f04d4fe`다.
 

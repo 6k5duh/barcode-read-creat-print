@@ -35,7 +35,8 @@ final class Symbol {
         if (text.isEmpty()) throw new InputError("내용을 입력해 주세요.");
         Map<EncodeHintType,Object> hints = new EnumMap<>(EncodeHintType.class);
         hints.put(EncodeHintType.MARGIN, 0);
-        boolean linear = type != BarcodeFormat.QR_CODE && type != BarcodeFormat.DATA_MATRIX;
+        boolean linear = type != BarcodeFormat.QR_CODE && type != BarcodeFormat.DATA_MATRIX
+            && type != BarcodeFormat.AZTEC && type != BarcodeFormat.PDF_417;
         if (type == BarcodeFormat.QR_CODE) hints.put(EncodeHintType.CHARACTER_SET, "UTF-8");
         if (type == BarcodeFormat.DATA_MATRIX && !isIso88591(text)) {
             hints.put(EncodeHintType.DATA_MATRIX_COMPACT, true);
@@ -46,6 +47,25 @@ final class Symbol {
         }
         BitMatrix modules = WRITER.encode(text, type, 0, 0, hints);
         return new Symbol(modules, linear ? 16 : 4, linear);
+    }
+
+    static Symbol fromScan(String format, String raw) throws WriterException {
+        if (raw == null || raw.isEmpty()) throw new InputError("출력할 바코드 내용이 없습니다.");
+        if (Extended39.SCAN_FORMAT.equals(format)) {
+            return create(Extended39.encode(raw), BarcodeFormat.CODE_39);
+        }
+        BarcodeFormat type;
+        try {
+            type = BarcodeFormat.valueOf(format);
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new InputError("이 바코드 형식(" + format + ")은 다시 생성하여 출력할 수 없습니다.");
+        }
+        try {
+            return create(raw, type);
+        } catch (IllegalArgumentException e) {
+            if (e instanceof InputError) throw e;
+            throw new InputError("이 바코드 형식(" + format.replace('_', ' ') + ")은 다시 생성하여 출력할 수 없습니다.");
+        }
     }
 
     int minWidth() { return modules.getWidth() + 2 * margin; }

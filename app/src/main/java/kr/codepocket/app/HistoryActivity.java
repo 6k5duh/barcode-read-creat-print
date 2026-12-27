@@ -6,15 +6,21 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.LruCache;
 import android.view.*;
 import android.widget.*;
+import com.google.zxing.WriterException;
+import java.io.IOException;
 import java.text.DateFormat;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,8 +34,8 @@ public class HistoryActivity extends ThemedActivity {
         Math.max(1024, Math.min(8 * 1024, (int) (Runtime.getRuntime().maxMemory() / 1024 / 8)))) {
         @Override protected int sizeOf(Long key, Bitmap value) { return Math.max(1, value.getByteCount() / 1024); }
     };
-    private Button delete;
-    private TextView empty;
+    private Button printButton, delete, refreshPrinterButton;
+    private TextView empty, printerStatus;
     private ScanHistory history;
     private CursorAdapter adapter;
     private AlertDialog activeDialog;
@@ -38,7 +44,57 @@ public class HistoryActivity extends ThemedActivity {
     private int thumbTargetPx;
     private final DateFormat clock = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM);
     private final Date dateBuf = new Date();
+
     private int dp(int value) { return Math.round(getResources().getDisplayMetrics().density * value); }
+
+    private GradientDrawable shape(int color, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radius));
+        return g;
+    }
+
+    private TextView label(String text, int size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return t;
+    }
+
+    private Button actionButton(String text, boolean primary, View.OnClickListener click) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(15);
+        b.setTextColor(primary ? paper : ink);
+        b.setBackground(shape(primary ? ink : secondaryButton, 14));
+        b.setMinHeight(dp(46));
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    private void add(LinearLayout parent, View view, int topGapDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(topGapDp);
+        parent.addView(view, lp);
+    }
+
+    private EditText dimension(LinearLayout panel, String name, int value) {
+        add(panel, label(name, 16, ink, true), 12);
+        EditText field = new EditText(this);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER);
+        field.setSingleLine();
+        field.setText(Integer.toString(value));
+        field.setSelectAllOnFocus(true);
+        field.setContentDescription(name);
+        add(panel, field, 0);
+        return field;
+    }
+
+    private void toast(String message) {
+        Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show();
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -47,21 +103,58 @@ public class HistoryActivity extends ThemedActivity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16), dp(12), dp(16), 0);
         root.setBackgroundColor(paper);
+
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(this);
         title.setText("스캔 기록"); title.setTextSize(25); title.setTextColor(ink);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        Button close = new Button(this);
+        close.setText("닫기"); close.setOnClickListener(v -> finish());
+        bar.addView(close);
+        root.addView(bar);
+
         if (state != null && state.getLongArray("selection") != null)
             for (long id : state.getLongArray("selection")) selected.add(id);
-        delete = new Button(this); delete.setOnClickListener(v -> confirmDelete()); updateDelete(); bar.addView(delete);
-        Button close = new Button(this);
-        close.setText("닫기"); close.setOnClickListener(v -> finish()); bar.addView(close);
-        root.addView(bar);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        printButton = actionButton("선택 출력", true, v -> printSelected());
+        actions.addView(printButton, new LinearLayout.LayoutParams(0, -2, 1));
+        delete = actionButton("선택 삭제", false, v -> confirmDelete());
+        LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(0, -2, 1);
+        deleteLp.leftMargin = dp(8);
+        actions.addView(delete, deleteLp);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(-1, -2);
+        actionsLp.topMargin = dp(8);
+        actionsLp.bottomMargin = dp(4);
+        root.addView(actions, actionsLp);
+        updateSelectionButtons();
+
+        FrameLayout content = new FrameLayout(this);
         ListView list = new ListView(this);
         empty = new TextView(this);
-        empty.setPadding(0, dp(24), 0, 0); empty.setText("기록을 불러오는 중...");
-        root.addView(empty); root.addView(list); list.setEmptyView(empty); setContentView(root);
+        empty.setPadding(0, dp(24), 0, 0);
+        empty.setText("기록을 불러오는 중...");
+        empty.setTextColor(muted);
+        content.addView(list, new FrameLayout.LayoutParams(-1, -1));
+        content.addView(empty, new FrameLayout.LayoutParams(-1, -2));
+        list.setEmptyView(empty);
+        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout printerRow = new LinearLayout(this);
+        printerRow.setGravity(Gravity.CENTER_VERTICAL);
+        printerRow.setPadding(dp(4), dp(6), dp(4), dp(6));
+        printerStatus = label("", 15, ink, false);
+        printerStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        printerRow.addView(printerStatus, new LinearLayout.LayoutParams(0, -2, 1));
+        refreshPrinterButton = actionButton("갱신", false, v -> updatePrinterStatus());
+        printerRow.addView(refreshPrinterButton);
+        updatePrinterStatus();
+        root.addView(printerRow, new LinearLayout.LayoutParams(-1, -2));
+
+        setContentView(root);
         history = new ScanHistory(getApplicationContext());
         adapter = new CursorAdapter(this, null, 0) {
             @Override public View newView(Context c, Cursor cursor, ViewGroup parent) { return new Entry(false); }
@@ -71,14 +164,57 @@ public class HistoryActivity extends ThemedActivity {
         list.setOnItemClickListener((p, v, pos, id) -> {
             Cursor row = (Cursor) adapter.getItem(pos);
             if (row == null) return;
-            Entry detail = new Entry(true); detail.bind(row);
-            ScrollView scroll = new ScrollView(this); scroll.addView(detail);
-            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("스캔 상세").setView(scroll).setPositiveButton("닫기", null);
-            QrLink link = QrLink.from(row.getString(2), row.getString(3));
-            if (link != null) dialog.setNeutralButton(link.label, (d, w) -> link.open(this));
-            showDialog(dialog.create());
+            openDetailDialog(row);
         });
         loadHistory();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        updatePrinterStatus();
+    }
+
+    private void updatePrinterStatus() {
+        UsbPrintJob.Printer printer = UsbPrintJob.selectedPrinter(this);
+        if (printerStatus != null) printerStatus.setText(UsbPrintJob.connectionStatus(this, printer));
+        if (refreshPrinterButton != null) refreshPrinterButton.setContentDescription(printer.shortName + " 연결 상태 갱신");
+    }
+
+    private void openDetailDialog(Cursor row) {
+        final long rowId = row.getLong(0);
+        final String rawFormat = row.getString(2);
+        final String rawValue = row.getString(3);
+        final ScanHistory.Record record = new ScanHistory.Record(rowId, rawFormat, rawValue);
+        final FrontLabel front = PrintJobs.tryFrontLabel(rawValue);
+        final UsbPrintJob.Printer printer = UsbPrintJob.selectedPrinter(this);
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(12), dp(4), dp(12), dp(8));
+        Entry detail = new Entry(true);
+        detail.bind(row);
+        container.addView(detail);
+
+        if (front != null) {
+            add(container, actionButton("전면 라벨 출력 · " + printer.shortName, true, v -> {
+                if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
+                printFrontLabels(Collections.singletonList(front));
+            }), 8);
+        }
+        add(container, actionButton("바코드 출력 · " + printer.shortName, front == null, v -> {
+            if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
+            printRecordsAsBarcodes(Collections.singletonList(record));
+        }), 8);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(container);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+            .setTitle("스캔 상세")
+            .setView(scroll)
+            .setPositiveButton("닫기", null);
+        QrLink link = QrLink.from(rawFormat, rawValue);
+        if (link != null) dialog.setNeutralButton(link.label, (d, w) -> link.open(this));
+        showDialog(dialog.create());
     }
 
     private void showDialog(AlertDialog dialog) {
@@ -111,9 +247,226 @@ public class HistoryActivity extends ThemedActivity {
         } catch (RejectedExecutionException ignored) {}
     }
 
-    private void updateDelete() {
-        delete.setEnabled(!deleting && !selected.isEmpty());
+    private void updateSelectionButtons() {
+        boolean hasSelection = !deleting && !selected.isEmpty();
+        printButton.setEnabled(hasSelection);
+        printButton.setAlpha(hasSelection ? 1f : 0.45f);
+        printButton.setText(selected.isEmpty() ? "선택 출력" : "출력 (" + selected.size() + ")");
+        delete.setEnabled(hasSelection);
+        delete.setAlpha(hasSelection ? 1f : 0.45f);
         delete.setText(selected.isEmpty() ? "선택 삭제" : "삭제 (" + selected.size() + ")");
+    }
+
+    private void printSelected() {
+        if (deleting || selected.isEmpty()) return;
+        final Set<Long> targets = new HashSet<>(selected);
+        try {
+            io.execute(() -> {
+                if (destroyed) return;
+                List<ScanHistory.Record> records;
+                try {
+                    records = history.loadSelected(targets);
+                } catch (android.database.SQLException e) {
+                    runOnUiThread(() -> { if (!destroyed) toast("선택한 기록을 불러오지 못했습니다."); });
+                    return;
+                }
+                runOnUiThread(() -> {
+                    if (destroyed || isFinishing() || isDestroyed()) return;
+                    if (records.isEmpty()) {
+                        toast("선택한 기록을 찾을 수 없습니다.");
+                        return;
+                    }
+                    List<FrontLabel> fronts = new ArrayList<>(records.size());
+                    boolean allFront = true;
+                    for (ScanHistory.Record record : records) {
+                        FrontLabel front = PrintJobs.tryFrontLabel(record.value);
+                        if (front == null) { allFront = false; break; }
+                        fronts.add(front);
+                    }
+                    if (allFront) {
+                        UsbPrintJob.Printer printer = UsbPrintJob.selectedPrinter(this);
+                        String[] options = {
+                            "전면 라벨로 출력 (" + fronts.size() + "장)",
+                            "바코드 그대로 출력 (" + records.size() + "장)"
+                        };
+                        showDialog(new AlertDialog.Builder(this)
+                            .setTitle("출력 방식 선택 · " + printer.shortName)
+                            .setItems(options, (d, which) -> {
+                                if (which == 0) printFrontLabels(fronts);
+                                else printRecordsAsBarcodes(records);
+                            })
+                            .setNegativeButton("취소", null).create());
+                    } else {
+                        printRecordsAsBarcodes(records);
+                    }
+                });
+            });
+        } catch (RejectedExecutionException ignored) {}
+    }
+
+    private void printFrontLabels(List<FrontLabel> fronts) {
+        if (fronts.isEmpty()) return;
+        final UsbPrintJob.Printer printer = UsbPrintJob.selectedPrinter(this);
+        final Context appContext = getApplicationContext();
+        try {
+            if (printer == UsbPrintJob.Printer.ZT411) {
+                final ZebraZpl.LabelSpec spec = UsbPrintJob.zt411LabelSpec(this);
+                UsbPrintJob.startBatch(this, printer, dpi -> {
+                    List<byte[]> jobs = new ArrayList<>(fronts.size());
+                    for (FrontLabel front : fronts) {
+                        jobs.add(PrintJobs.zebraFrontLabel(appContext, front, spec, dpi));
+                    }
+                    return jobs;
+                });
+            } else {
+                UsbPrintJob.startBatch(this, printer, dpi -> {
+                    List<byte[]> jobs = new ArrayList<>(fronts.size());
+                    for (FrontLabel front : fronts) {
+                        jobs.add(PrintJobs.brotherFrontLabel(appContext, front));
+                    }
+                    return jobs;
+                });
+            }
+        } catch (IOException e) {
+            toast(e.getMessage());
+        }
+    }
+
+    private static boolean isCode39Format(String format) {
+        return "CODE_39".equals(format) || Extended39.SCAN_FORMAT.equals(format);
+    }
+
+    private void printRecordsAsBarcodes(List<ScanHistory.Record> records) {
+        if (records.isEmpty()) return;
+        final List<Symbol> symbols = new ArrayList<>(records.size());
+        boolean hasCode39 = false;
+        for (ScanHistory.Record record : records) {
+            try {
+                Symbol s = Symbol.fromScan(record.format, record.value);
+                if (s.minWidth() > 4096) throw new Symbol.InputError("내용이 너무 길어 출력할 수 없습니다.");
+                symbols.add(s);
+                if (isCode39Format(record.format)) hasCode39 = true;
+            } catch (IllegalArgumentException | WriterException e) {
+                String msg = (e instanceof Symbol.InputError) ? e.getMessage()
+                    : "선택한 바코드(" + record.format.replace('_', ' ') + ")를 다시 생성할 수 없습니다.";
+                toast(msg);
+                return;
+            }
+        }
+        if (UsbPrintJob.selectedPrinter(this) == UsbPrintJob.Printer.ZT411) {
+            printBarcodesZebraDialog(records, symbols, hasCode39);
+        } else {
+            printBarcodesBrotherDialog(records, symbols, hasCode39);
+        }
+    }
+
+    private void printBarcodesBrotherDialog(List<ScanHistory.Record> records, List<Symbol> symbols, boolean hasCode39) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(4), dp(24), 0);
+        int minimum = 30;
+        for (Symbol s : symbols) minimum = Math.max(minimum, D600Raster.minLength(s));
+        EditText length = dimension(panel, "라벨 길이 (mm)", Math.max(minimum, UsbPrintJob.ptD600LengthMm(this)));
+        add(panel, label("24 mm 테이프 · " + minimum + "~999 mm (" + records.size() + "장)", 14, muted, false), 4);
+        final CheckBox captionCheck;
+        if (hasCode39) {
+            captionCheck = new CheckBox(this);
+            captionCheck.setText("Code 39 하단에 텍스트 표시");
+            captionCheck.setChecked(getSharedPreferences("MainActivity", MODE_PRIVATE).getBoolean("caption39", false));
+            add(panel, captionCheck, 8);
+        } else {
+            captionCheck = null;
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("PT-D600 출력 · " + records.size() + "장")
+            .setView(panel)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("출력", null).create();
+        showDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            int mm;
+            try { mm = Integer.parseInt(length.getText().toString().trim()); }
+            catch (NumberFormatException e) { length.setError("길이를 정수 mm로 입력해 주세요."); return; }
+            for (Symbol s : symbols) {
+                try { D600Raster.validateLength(s, mm); }
+                catch (Symbol.InputError e) { length.setError(e.getMessage()); return; }
+            }
+            final boolean showCaption = captionCheck != null && captionCheck.isChecked();
+            UsbPrintJob.savePtD600LengthMm(this, mm);
+            dialog.dismiss();
+            try {
+                UsbPrintJob.startBatch(this, UsbPrintJob.Printer.PT_D600, dpi -> {
+                    List<byte[]> jobs = new ArrayList<>(symbols.size());
+                    for (int i = 0; i < symbols.size(); i++) {
+                        String cap = (showCaption && isCode39Format(records.get(i).format))
+                            ? PrintJobs.visibleCaption(records.get(i).value) : "";
+                        jobs.add(PrintJobs.brotherSymbol(symbols.get(i), mm, cap));
+                    }
+                    return jobs;
+                });
+            } catch (IOException e) {
+                toast(e.getMessage());
+            }
+        });
+    }
+
+    private void printBarcodesZebraDialog(List<ScanHistory.Record> records, List<Symbol> symbols, boolean hasCode39) {
+        ZebraZpl.LabelSpec current = UsbPrintJob.zt411LabelSpec(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(4), dp(24), 0);
+        EditText widthField = dimension(panel, "용지 가로 (mm)", current.widthMm);
+        EditText paperHeightField = dimension(panel, "용지 세로 (mm)", current.paperHeightMm);
+        EditText printHeightField = dimension(panel, "인쇄 세로 (mm)", current.printHeightMm);
+        EditText topOffsetField = dimension(panel, "상단 시작 위치 (mm)", current.topOffsetMm);
+        final CheckBox captionCheck;
+        if (hasCode39) {
+            captionCheck = new CheckBox(this);
+            captionCheck.setText("Code 39 하단에 텍스트 표시");
+            captionCheck.setChecked(getSharedPreferences("MainActivity", MODE_PRIVATE).getBoolean("caption39", false));
+            add(panel, captionCheck, 8);
+        } else {
+            captionCheck = null;
+        }
+        add(panel, label("DPI는 USB 연결 시 자동 감지됩니다. (" + records.size() + "장)", 14, muted, false), 8);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("ZT411 출력 · " + records.size() + "장")
+            .setView(scroll)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("출력", null).create();
+        showDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            int w, ph, prh, top;
+            try { w = Integer.parseInt(widthField.getText().toString().trim()); }
+            catch (NumberFormatException e) { widthField.setError("정수 mm로 입력해 주세요."); return; }
+            try { ph = Integer.parseInt(paperHeightField.getText().toString().trim()); }
+            catch (NumberFormatException e) { paperHeightField.setError("정수 mm로 입력해 주세요."); return; }
+            try { prh = Integer.parseInt(printHeightField.getText().toString().trim()); }
+            catch (NumberFormatException e) { printHeightField.setError("정수 mm로 입력해 주세요."); return; }
+            try { top = Integer.parseInt(topOffsetField.getText().toString().trim()); }
+            catch (NumberFormatException e) { topOffsetField.setError("정수 mm로 입력해 주세요."); return; }
+            final ZebraZpl.LabelSpec spec;
+            try { spec = new ZebraZpl.LabelSpec(w, ph, prh, top); }
+            catch (Symbol.InputError e) { toast(e.getMessage()); return; }
+            final boolean showCaption = captionCheck != null && captionCheck.isChecked();
+            UsbPrintJob.saveZt411LabelSpec(this, spec);
+            dialog.dismiss();
+            try {
+                UsbPrintJob.startBatch(this, UsbPrintJob.Printer.ZT411, dpi -> {
+                    List<byte[]> jobs = new ArrayList<>(symbols.size());
+                    for (int i = 0; i < symbols.size(); i++) {
+                        String cap = (showCaption && isCode39Format(records.get(i).format))
+                            ? PrintJobs.visibleCaption(records.get(i).value) : "";
+                        jobs.add(PrintJobs.zebraSymbol(symbols.get(i), spec, cap, dpi));
+                    }
+                    return jobs;
+                });
+            } catch (IOException e) {
+                toast(e.getMessage());
+            }
+        });
     }
 
     private void confirmDelete() {
@@ -122,7 +475,7 @@ public class HistoryActivity extends ThemedActivity {
             .setNegativeButton("취소", null).setPositiveButton("삭제", (dialog, which) -> {
                 final Set<Long> targets = new HashSet<>(selected);
                 deleting = true;
-                updateDelete();
+                updateSelectionButtons();
                 try {
                     io.execute(() -> {
                         if (destroyed) return;
@@ -135,8 +488,8 @@ public class HistoryActivity extends ThemedActivity {
                             runOnUiThread(() -> {
                                 deleting = false;
                                 if (!destroyed) {
-                                    updateDelete();
-                                    Toast.makeText(getApplicationContext(), "기록을 삭제하지 못했습니다.", Toast.LENGTH_LONG).show();
+                                    updateSelectionButtons();
+                                    toast("기록을 삭제하지 못했습니다.");
                                 }
                             });
                             return;
@@ -146,7 +499,7 @@ public class HistoryActivity extends ThemedActivity {
                             if (destroyed) { refreshed.close(); return; }
                             for (long id : targets) { thumbnailCache.remove(id); missingImages.remove(id); }
                             selected.removeAll(targets);
-                            updateDelete();
+                            updateSelectionButtons();
                             adapter.changeCursor(refreshed);
                         });
                     });
@@ -217,7 +570,7 @@ public class HistoryActivity extends ThemedActivity {
                 check.setContentDescription(type + " 기록 선택");
                 check.setOnCheckedChangeListener((v, on) -> {
                     if (on) selected.add(id); else selected.remove(id);
-                    updateDelete();
+                    updateSelectionButtons();
                 });
             }
             format.setText(type);
