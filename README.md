@@ -1,12 +1,12 @@
 # 코드포켓 · 개발 인수인계
 
-코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600(USB OTG)과 Zebra ZT411(USB OTG · 블루투스 SPP)에 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.20**을 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.20 APK](apk/CodePocket-1.20.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
+코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600(USB OTG)과 Zebra ZT411(USB OTG · 블루투스 SPP)에 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.21**을 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.21 APK](apk/CodePocket-1.21.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
 
 코드 읽기·코드 만들기 화면 하단에는 선택한 프린터(PT-D600 / ZT411 USB / ZT411 BT)의 연결 상태와 갱신 버튼이 고정되어 있다. 케이블을 연결·분리하거나 블루투스 기기를 변경한 뒤 **갱신**을 누르면 현재 상태를 다시 읽는다. 프린터 선택, ZT411 블루투스 기기 선택, ZT411 라벨 크기는 우측 상단 톱니바퀴의 **설정**에서 변경한다. 권한, 테이프/용지 상태와 프린터 응답은 출력 시 확인한다.
 
 ## 개발 환경과 첫 빌드
 
-- 앱 ID는 `kr.codepocket.app`, 1.20의 `versionCode`는 `21`다. Android 8.0(API 26)부터 실행되며 compile SDK는 35, target SDK는 34다.
+- 앱 ID는 `kr.codepocket.app`, 1.21의 `versionCode`는 `22`다. Android 8.0(API 26)부터 실행되며 compile SDK는 35, target SDK는 34다.
 - 네이티브 Android Activity와 Java를 사용한다. Android Gradle Plugin 8.7.3, Java 소스 호환성 8, ZXing Core 3.5.3을 사용한다.
 - Android Studio에서는 저장소 루트의 `settings.gradle`이 있는 폴더를 연다. Android SDK Platform 35를 설치하고 Gradle JDK를 지정한다.
 
@@ -17,7 +17,7 @@ git log -1 --oneline
 ./gradlew :app:assembleRelease
 ```
 
-R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-release.apk`이며, `exportApk` 태스크가 `apk/CodePocket-1.20.apk`로 복사한다. 기기에 기존 배포본이 설치돼 있으면 서명이 달라 덮어쓰기가 거절될 수 있다. 기존 기기의 스캔 기록을 보존하려면 별도 테스트 기기나 에뮬레이터에 설치한다.
+R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-release.apk`이며, `exportApk` 태스크가 `apk/CodePocket-1.21.apk`로 복사한다. 기기에 기존 배포본이 설치돼 있으면 서명이 달라 덮어쓰기가 거절될 수 있다. 기존 기기의 스캔 기록을 보존하려면 별도 테스트 기기나 에뮬레이터에 설치한다.
 
 ## 변경할 기능에서 소스 찾기
 
@@ -36,7 +36,7 @@ R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-relea
 
 | 필드 | 라벨 표시 및 검사 |
 | --- | --- |
-| P | 2번째 자리 `2/3`은 앞/뒤, 5번째 자리 `1/2`는 좌/우다. 마지막 두 글자를 색상 표기로 사용한다. 실제 색상명은 별도로 매핑하지 않는다. |
+| P | 2번째 자리 `2/3`은 앞/뒤, 5번째 자리 `1/3`은 좌(LH), `2/4`는 우(RH)다. 마지막 두 글자를 색상 표기로 사용한다. 실제 색상명은 별도로 매핑하지 않는다. |
 | T | 앞 6자리 `YYMMDD`에 `20`을 붙여 날짜를 표시하고, 끝 9자리는 제품 식별값으로 그대로 표시한다. |
 | S | 정보 문구와 시작선을 맞춰 크게 표시하는 메인 코드다. |
 | C | 값이 있으면 방향 접두부 `FL/FR/RL/RR`와 P값 전체를 이어 붙인 결과와 일치해야 한다. |

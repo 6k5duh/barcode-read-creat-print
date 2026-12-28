@@ -40,10 +40,10 @@ final class FrontLabel {
         if (!PART_PATTERN.matcher(part).matches() || !TRACE_PATTERN.matcher(trace).matches() || !SERIAL_PATTERN.matcher(serial).matches())
             throw new IllegalArgumentException("P(품번), T(날짜·식별값), S(전면 표기)를 확인해 주세요.");
         char axle = part.charAt(1), side = part.charAt(4);
-        if ((axle!='2' && axle!='3') || (side!='1' && side!='2'))
+        if ((axle!='2' && axle!='3') || (side!='1' && side!='2' && side!='3' && side!='4'))
             throw new IllegalArgumentException("품번의 앞뒤 또는 좌우 위치를 판정할 수 없습니다.");
         String end = axle=='2' ? "F" : "R";
-        leftHand = side=='1';
+        leftHand = side=='1' || side=='3';
         String hand = leftHand ? "L" : "R";
         if (fields.containsKey('C') && !fields.get('C').equals(end + hand + part))
             throw new IllegalArgumentException("P값과 C값의 품번 또는 방향이 일치하지 않습니다.");
