@@ -1,6 +1,6 @@
 # 코드포켓 · 개발 인수인계
 
-코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600(USB OTG)과 Zebra ZT411(USB OTG · 블루투스 SPP)에 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.22**를 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.22 APK](apk/CodePocket-1.22.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
+코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600(USB OTG)과 Zebra ZT411(USB OTG · 블루투스 SPP)에 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.22**를 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [최신 자동 서명 릴리스 APK](https://github.com/6k5duh/barcode-read-creat-print/releases/latest) · [1.22 APK](apk/CodePocket-1.22.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
 
 코드 읽기·코드 만들기 화면 하단에는 선택한 프린터(PT-D600 / ZT411 USB / ZT411 BT)의 연결 상태와 갱신 버튼이 고정되어 있다. 케이블을 연결·분리하거나 블루투스 기기를 변경한 뒤 **갱신**을 누르면 현재 상태를 다시 읽는다. 프린터 선택, ZT411 블루투스 기기 선택, ZT411 라벨 크기는 우측 상단 톱니바퀴의 **설정**에서 변경한다. 권한, 테이프/용지 상태와 프린터 응답은 출력 시 확인한다.
 
@@ -17,7 +17,7 @@ git log -1 --oneline
 ./gradlew :app:assembleRelease
 ```
 
-R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-release.apk`이며, `exportApk` 태스크가 `apk/CodePocket-1.22.apk`로 복사한다. 기기에 기존 배포본이 설치돼 있으면 서명이 달라 덮어쓰기가 거절될 수 있다. 기존 기기의 스캔 기록을 보존하려면 별도 테스트 기기나 에뮬레이터에 설치한다.
+R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-release.apk`이며, `exportApk` 태스크가 `apk/CodePocket-1.22.apk`로 복사한다. `main`에 푸시하면 [GitHub Actions 워크플로우](.github/workflows/release-apk.yml)가 GitHub Secrets의 고정 릴리스 키스토어로 서명해 [GitHub Releases](https://github.com/6k5duh/barcode-read-creat-print/releases/latest)에 APK를 자동 배포하므로, 릴리스 APK를 최초 1회 설치한 이후에는 앱 삭제 없이 덮어쓰기 업데이트할 수 있다. (로컬에서 서명 키 없이 빌드하면 기본 `debug` 키로 폴백된다.)
 
 ## 변경할 기능에서 소스 찾기
 
