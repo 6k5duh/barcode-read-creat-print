@@ -72,19 +72,29 @@ final class PrintJobs {
     static byte[] zebraSymbol(Symbol target, ZebraZpl.LabelSpec spec, String caption, int dpi) {
         Bitmap page = null;
         try {
-            int width = ZebraZpl.mmToDots(spec.widthMm, dpi);
-            int printHeight = ZebraZpl.mmToDots(spec.printHeightMm, dpi);
-            int paperHeight = ZebraZpl.mmToDots(spec.paperHeightMm, dpi);
-            int originY = ZebraZpl.mmToDots(spec.topOffsetMm, dpi);
-            int band = (caption == null || caption.isEmpty()) ? 0 : Math.max(10, Math.min(printHeight / 4, dpi / 3));
-            int[] pixels = ZebraZpl.generatedPixels(target, spec, dpi, printHeight - band);
+            int paperWidthDots = ZebraZpl.mmToDots(spec.widthMm, dpi);
+            int paperHeightDots = ZebraZpl.mmToDots(spec.paperHeightMm, dpi);
+            int originX = ZebraZpl.mmToOffsetDots(spec.leftMm, dpi);
+            int printWidthDots = Math.min(ZebraZpl.mmToDots(spec.printWidthMm(), dpi),
+                Math.max(1, paperWidthDots - originX));
+            int logicalW = spec.rotate90 ? paperHeightDots : printWidthDots;
+            int logicalH = spec.rotate90 ? printWidthDots : paperHeightDots;
+            String areaDesc = spec.rotate90
+                ? spec.paperHeightMm + "×" + spec.printWidthMm() + " mm"
+                : spec.printWidthMm() + "×" + spec.paperHeightMm + " mm";
+            int band = (caption == null || caption.isEmpty()) ? 0 : Math.max(10, Math.min(logicalH / 4, dpi / 3));
+            int[] pixels = ZebraZpl.generatedPixels(target, logicalW, logicalH, dpi, logicalH - band, areaDesc);
             if (band > 0) {
-                page = Bitmap.createBitmap(width, printHeight, Bitmap.Config.ARGB_8888);
-                page.setPixels(pixels, 0, width, 0, 0, width, printHeight);
+                page = Bitmap.createBitmap(logicalW, logicalH, Bitmap.Config.ARGB_8888);
+                page.setPixels(pixels, 0, logicalW, 0, 0, logicalW, logicalH);
                 drawCaption(page, caption, band);
-                page.getPixels(pixels, 0, width, 0, 0, width, printHeight);
+                page.getPixels(pixels, 0, logicalW, 0, 0, logicalW, logicalH);
             }
-            return ZebraZpl.encodeGraphic(pixels, width, printHeight, width, paperHeight, 0, originY);
+            if (spec.rotate90) {
+                pixels = ZebraZpl.rotateClockwise(pixels, logicalW, logicalH);
+            }
+            return ZebraZpl.encodeGraphic(pixels, printWidthDots, paperHeightDots,
+                paperWidthDots, paperHeightDots, originX, 0);
         } finally {
             if (page != null) page.recycle();
         }
@@ -108,12 +118,19 @@ final class PrintJobs {
         try {
             int paperWidthDots = ZebraZpl.mmToDots(spec.widthMm, dpi);
             int paperHeightDots = ZebraZpl.mmToDots(spec.paperHeightMm, dpi);
-            int printHeightDots = ZebraZpl.mmToDots(spec.printHeightMm, dpi);
-            int originY = ZebraZpl.mmToDots(spec.topOffsetMm, dpi);
-            image = renderZebraPdf(context, front.pdf(dpi, false), paperWidthDots, printHeightDots, dpi);
-            int[] pixels = new int[paperWidthDots * printHeightDots];
-            image.getPixels(pixels, 0, paperWidthDots, 0, 0, paperWidthDots, printHeightDots);
-            return ZebraZpl.encodeGraphic(pixels, paperWidthDots, printHeightDots, paperWidthDots, paperHeightDots, 0, originY);
+            int originX = ZebraZpl.mmToOffsetDots(spec.leftMm, dpi);
+            int printWidthDots = Math.min(ZebraZpl.mmToDots(spec.printWidthMm(), dpi),
+                Math.max(1, paperWidthDots - originX));
+            int logicalW = spec.rotate90 ? paperHeightDots : printWidthDots;
+            int logicalH = spec.rotate90 ? printWidthDots : paperHeightDots;
+            image = renderZebraPdf(context, front.pdf(dpi, false), logicalW, logicalH, dpi);
+            int[] pixels = new int[logicalW * logicalH];
+            image.getPixels(pixels, 0, logicalW, 0, 0, logicalW, logicalH);
+            if (spec.rotate90) {
+                pixels = ZebraZpl.rotateClockwise(pixels, logicalW, logicalH);
+            }
+            return ZebraZpl.encodeGraphic(pixels, printWidthDots, paperHeightDots,
+                paperWidthDots, paperHeightDots, originX, 0);
         } finally {
             if (image != null) image.recycle();
         }

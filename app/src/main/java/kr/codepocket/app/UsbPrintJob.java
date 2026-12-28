@@ -1,28 +1,60 @@
 package kr.codepocket.app;
 
+import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.PendingIntent;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothClass;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothSocket;
 import android.content.*;
+import android.content.pm.PackageManager;
 import android.hardware.usb.*;
 import android.os.*;
 import android.widget.Toast;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 final class UsbPrintJob {
     enum Printer {
-        PT_D600("Brother PT-D600", "PT-D600"),
-        ZT411("Zebra ZT411", "ZT411");
+        PT_D600("Brother PT-D600 (USB)", "PT-D600", false),
+        ZT411("Zebra ZT411 (USB)", "ZT411", false),
+        ZT411_BT("Zebra ZT411 (블루투스)", "ZT411 BT", true);
 
         final String displayName;
         final String shortName;
+        final boolean bluetooth;
 
-        Printer(String displayName, String shortName) {
+        Printer(String displayName, String shortName, boolean bluetooth) {
             this.displayName = displayName;
             this.shortName = shortName;
+            this.bluetooth = bluetooth;
+        }
+
+        boolean isZebra() {
+            return this == ZT411 || this == ZT411_BT;
+        }
+    }
+
+    static final class BtDeviceInfo {
+        final String name;
+        final String address;
+        final boolean likelyZebra;
+
+        BtDeviceInfo(String name, String address, boolean likelyZebra) {
+            this.name = name;
+            this.address = address;
+            this.likelyZebra = likelyZebra;
         }
     }
 
@@ -39,11 +71,13 @@ final class UsbPrintJob {
     private static final String PREFS = "printer";
     private static final int BROTHER_VID = 0x04f9, PT_D600_PID = 0x2074;
     private static final int ZEBRA_VID = 0x0a5f, ZT411_PID = 0x0172;
+    private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final AtomicBoolean busy = new AtomicBoolean();
 
     private final Context context;
     private final UsbManager manager;
     private final UsbDevice device;
+    private final BluetoothDevice btDevice;
     private final Printer printer;
     private final BatchJobBuilder jobBuilder;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -58,17 +92,104 @@ final class UsbPrintJob {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("model", printer.ordinal()).apply();
     }
 
+    static boolean hasBluetoothPermission(Context context) {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+            || context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static String savedBtAddress(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("zt411BtAddress", "");
+    }
+
+    static String savedBtName(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("zt411BtName", "");
+    }
+
+    static void saveBtDevice(Context context, String name, String address) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("zt411BtName", name == null ? "" : name)
+            .putString("zt411BtAddress", address == null ? "" : address)
+            .apply();
+    }
+
+    private static boolean isLikelyZebra(String name, BluetoothClass btClass) {
+        if (name != null) {
+            String upper = name.toUpperCase(Locale.ROOT);
+            if (upper.contains("ZT4") || upper.contains("ZEBRA") || upper.contains("ZTC")) return true;
+        }
+        return btClass != null && btClass.getMajorDeviceClass() == BluetoothClass.Device.Major.IMAGING;
+    }
+
+    @SuppressLint("MissingPermission")
+    static List<BtDeviceInfo> bondedBluetoothDevices(Context context) {
+        List<BtDeviceInfo> list = new ArrayList<>();
+        if (!hasBluetoothPermission(context)) return list;
+        BluetoothManager bm = context.getSystemService(BluetoothManager.class);
+        BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
+        if (adapter == null || !adapter.isEnabled()) return list;
+        try {
+            Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+            if (bonded == null) return list;
+            for (BluetoothDevice d : bonded) {
+                String rawName = d.getName();
+                String addr = d.getAddress();
+                if (addr == null || addr.isEmpty()) continue;
+                String display = (rawName != null && !rawName.trim().isEmpty()) ? rawName.trim() : addr;
+                list.add(new BtDeviceInfo(display, addr, isLikelyZebra(rawName, d.getBluetoothClass())));
+            }
+        } catch (SecurityException ignored) {
+            return list;
+        }
+        Collections.sort(list, (a, b) -> {
+            if (a.likelyZebra != b.likelyZebra) return a.likelyZebra ? -1 : 1;
+            return a.name.compareToIgnoreCase(b.name);
+        });
+        return list;
+    }
+
+    @SuppressLint("MissingPermission")
+    private static BluetoothDevice resolveBondedDevice(Context context, BluetoothAdapter adapter) {
+        try {
+            Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+            if (bonded == null || bonded.isEmpty()) return null;
+            String savedAddr = savedBtAddress(context);
+            if (!savedAddr.isEmpty()) {
+                for (BluetoothDevice d : bonded) {
+                    if (savedAddr.equalsIgnoreCase(d.getAddress())) return d;
+                }
+                return null;
+            }
+            BluetoothDevice onlyZebra = null;
+            int zebraCount = 0;
+            for (BluetoothDevice d : bonded) {
+                if (isLikelyZebra(d.getName(), d.getBluetoothClass())) {
+                    onlyZebra = d;
+                    zebraCount++;
+                }
+            }
+            if (zebraCount == 1 && onlyZebra != null) {
+                String n = onlyZebra.getName();
+                saveBtDevice(context, (n != null && !n.trim().isEmpty()) ? n.trim() : onlyZebra.getAddress(), onlyZebra.getAddress());
+                return onlyZebra;
+            }
+            return null;
+        } catch (SecurityException e) {
+            return null;
+        }
+    }
+
     static ZebraZpl.LabelSpec zt411LabelSpec(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         int width = prefs.getInt("zt411WidthMm", ZebraZpl.DEFAULT_WIDTH_MM);
         int paperHeight = prefs.getInt("zt411PaperHeightMm", ZebraZpl.DEFAULT_PAPER_HEIGHT_MM);
-        int printHeight = prefs.getInt("zt411PrintHeightMm", ZebraZpl.DEFAULT_PRINT_HEIGHT_MM);
-        int topOffset = prefs.getInt("zt411TopOffsetMm", ZebraZpl.DEFAULT_TOP_OFFSET_MM);
+        int left = prefs.getInt("zt411LeftMm", ZebraZpl.DEFAULT_LEFT_MM);
+        int right = prefs.getInt("zt411RightMm", ZebraZpl.DEFAULT_RIGHT_MM);
+        boolean rotate90 = prefs.getBoolean("zt411Rotate90", ZebraZpl.DEFAULT_ROTATE_90);
         try {
-            return new ZebraZpl.LabelSpec(width, paperHeight, printHeight, topOffset);
+            return new ZebraZpl.LabelSpec(width, paperHeight, left, right, rotate90);
         } catch (IllegalArgumentException e) {
             return new ZebraZpl.LabelSpec(ZebraZpl.DEFAULT_WIDTH_MM, ZebraZpl.DEFAULT_PAPER_HEIGHT_MM,
-                ZebraZpl.DEFAULT_PRINT_HEIGHT_MM, ZebraZpl.DEFAULT_TOP_OFFSET_MM);
+                ZebraZpl.DEFAULT_LEFT_MM, ZebraZpl.DEFAULT_RIGHT_MM, ZebraZpl.DEFAULT_ROTATE_90);
         }
     }
 
@@ -76,8 +197,9 @@ final class UsbPrintJob {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt("zt411WidthMm", spec.widthMm)
             .putInt("zt411PaperHeightMm", spec.paperHeightMm)
-            .putInt("zt411PrintHeightMm", spec.printHeightMm)
-            .putInt("zt411TopOffsetMm", spec.topOffsetMm)
+            .putInt("zt411LeftMm", spec.leftMm)
+            .putInt("zt411RightMm", spec.rightMm)
+            .putBoolean("zt411Rotate90", spec.rotate90)
             .apply();
     }
 
@@ -125,7 +247,23 @@ final class UsbPrintJob {
         return connectionStatus(context, selectedPrinter(context));
     }
 
+    @SuppressLint("MissingPermission")
     static String connectionStatus(Context context, Printer printer) {
+        if (printer == Printer.ZT411_BT) {
+            if (!hasBluetoothPermission(context)) return "ZT411 BT · 블루투스 권한 필요";
+            BluetoothManager bm = context.getSystemService(BluetoothManager.class);
+            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
+            if (adapter == null) return "ZT411 BT · 블루투스 미지원";
+            if (!adapter.isEnabled()) return "ZT411 BT · 블루투스 꺼짐";
+            BluetoothDevice dev = resolveBondedDevice(context, adapter);
+            if (dev != null) {
+                String name = dev.getName();
+                String label = (name != null && !name.trim().isEmpty()) ? name.trim() : dev.getAddress();
+                return "ZT411 BT · " + label;
+            }
+            if (!savedBtAddress(context).isEmpty()) return "ZT411 BT · 페어링 해제됨 (재선택)";
+            return "ZT411 BT · 기기 미선택";
+        }
         try {
             UsbManager manager = context.getSystemService(UsbManager.class);
             if (manager == null) return printer.shortName + " · USB 확인 불가";
@@ -143,10 +281,27 @@ final class UsbPrintJob {
     }
 
     static void start(Context context, Printer printer, JobBuilder jobBuilder) throws IOException {
-        startBatch(context, printer, dpi -> java.util.Collections.singletonList(jobBuilder.build(dpi)));
+        startBatch(context, printer, dpi -> Collections.singletonList(jobBuilder.build(dpi)));
     }
 
+    @SuppressLint("MissingPermission")
     static void startBatch(Context context, Printer printer, BatchJobBuilder jobBuilder) throws IOException {
+        if (printer == Printer.ZT411_BT) {
+            if (!hasBluetoothPermission(context))
+                throw new IOException("블루투스 출력 권한을 허용해 주세요.");
+            BluetoothManager bm = context.getSystemService(BluetoothManager.class);
+            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
+            if (adapter == null) throw new IOException("이 기기는 블루투스를 지원하지 않습니다.");
+            if (!adapter.isEnabled()) throw new IOException("휴대폰의 블루투스를 켜 주세요.");
+            BluetoothDevice target = resolveBondedDevice(context, adapter);
+            if (target == null)
+                throw new IOException("휴대폰 블루투스 설정에서 ZT411을 페어링한 뒤, 앱 설정에서 기기를 선택해 주세요.");
+            if (!busy.compareAndSet(false, true))
+                throw new IOException("이미 출력 요청을 처리하고 있습니다.");
+            UsbPrintJob print = new UsbPrintJob(context.getApplicationContext(), null, null, target, printer, jobBuilder);
+            print.send();
+            return;
+        }
         UsbManager manager = context.getSystemService(UsbManager.class);
         if (manager == null) throw new IOException("이 기기에서 USB 서비스를 사용할 수 없습니다.");
         List<UsbDevice> printers = attachedPrinters(manager, printer);
@@ -157,7 +312,7 @@ final class UsbPrintJob {
         UsbDevice device = printers.get(0);
         if (!busy.compareAndSet(false, true))
             throw new IOException("이미 출력 요청을 처리하고 있습니다.");
-        UsbPrintJob print = new UsbPrintJob(context.getApplicationContext(), manager, device, printer, jobBuilder);
+        UsbPrintJob print = new UsbPrintJob(context.getApplicationContext(), manager, device, null, printer, jobBuilder);
         try {
             if (manager.hasPermission(device)) print.send();
             else print.requestAccess();
@@ -167,10 +322,12 @@ final class UsbPrintJob {
         }
     }
 
-    private UsbPrintJob(Context context, UsbManager manager, UsbDevice device, Printer printer, BatchJobBuilder jobBuilder) {
+    private UsbPrintJob(Context context, UsbManager manager, UsbDevice device, BluetoothDevice btDevice,
+                        Printer printer, BatchJobBuilder jobBuilder) {
         this.context = context;
         this.manager = manager;
         this.device = device;
+        this.btDevice = btDevice;
         this.printer = printer;
         this.jobBuilder = jobBuilder;
     }
@@ -218,19 +375,139 @@ final class UsbPrintJob {
     }
 
     private void send() {
-        main.post(() -> Toast.makeText(context, printer.shortName + " 출력 상태를 확인하고 있습니다.", Toast.LENGTH_SHORT).show());
+        String startMsg = printer.bluetooth
+            ? "ZT411 블루투스 연결 및 상태를 확인하고 있습니다."
+            : printer.shortName + " 출력 상태를 확인하고 있습니다.";
+        main.post(() -> Toast.makeText(context, startMsg, Toast.LENGTH_SHORT).show());
         new Thread(() -> {
             try {
-                String message = (printer == Printer.ZT411) ? transferZebra() : transferBrother();
+                String message;
+                if (printer == Printer.ZT411_BT) message = transferZebraBluetooth();
+                else if (printer == Printer.ZT411) message = transferZebra();
+                else message = transferBrother();
                 finish(message);
             } catch (IOException | IllegalArgumentException e) {
                 finish(e.getMessage());
             } catch (OutOfMemoryError e) {
                 finish("인쇄 이미지를 생성할 메모리가 부족합니다.");
             } catch (Exception e) {
-                finish("USB 연결이 중단되었습니다. 재출력 전에 라벨을 확인해 주세요.");
+                finish((printer.bluetooth ? "블루투스" : "USB") + " 연결이 중단되었습니다. 재출력 전에 라벨을 확인해 주세요.");
             }
         }, printer.shortName + "-print").start();
+    }
+
+    @SuppressLint("MissingPermission")
+    private String transferZebraBluetooth() throws Exception {
+        BluetoothSocket socket = null;
+        try {
+            try {
+                socket = btDevice.createRfcommSocketToServiceRecord(SPP_UUID);
+                socket.connect();
+            } catch (IOException firstErr) {
+                if (socket != null) {
+                    try { socket.close(); } catch (IOException ignored) {}
+                }
+                socket = btDevice.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
+                try {
+                    socket.connect();
+                } catch (IOException secondErr) {
+                    throw new IOException("ZT411 블루투스에 연결할 수 없습니다. 전원·거리·페어링 상태를 확인해 주세요.");
+                }
+            }
+            InputStream in = socket.getInputStream();
+            OutputStream out = socket.getOutputStream();
+            drainStream(in);
+            int dpi = ZebraZpl.DEFAULT_DPI;
+            boolean dpiDetected = false;
+            boolean statusSupported = false;
+
+            writeStream(out, "~HI\r\n".getBytes(StandardCharsets.US_ASCII));
+            String hi = readZebraStreamResponse(in, 1, 2500);
+            int parsedDpi = ZebraZpl.parseDpiFromHostId(hi);
+            if (parsedDpi > 0) {
+                dpi = parsedDpi;
+                dpiDetected = true;
+            }
+            writeStream(out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
+            String hs = readZebraStreamResponse(in, 3, 2500);
+            ZebraZpl.HostStatus status = ZebraZpl.parseHostStatus(hs);
+            if (status != null) {
+                statusSupported = true;
+                String err = status.errorMessage();
+                if (err != null) throw new IOException(err);
+            }
+            List<byte[]> jobs = jobBuilder.buildAll(dpi);
+            if (jobs == null || jobs.isEmpty()) throw new IOException("출력할 라벨이 없습니다.");
+            for (int idx = 0; idx < jobs.size(); idx++) {
+                writeStream(out, jobs.get(idx));
+            }
+            String dpiLabel = (dpiDetected ? "" : "기본 ") + dpi + " dpi";
+            if (statusSupported) {
+                SystemClock.sleep(250);
+                long end = SystemClock.elapsedRealtime() + 15000L + (jobs.size() - 1) * 5000L;
+                while (SystemClock.elapsedRealtime() < end) {
+                    writeStream(out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
+                    ZebraZpl.HostStatus next = ZebraZpl.parseHostStatus(readZebraStreamResponse(in, 3, 2000));
+                    if (next == null) break;
+                    String err = next.errorMessage();
+                    if (err != null) throw new IOException(err);
+                    if (next.idle()) {
+                        return "ZT411 BT (" + dpiLabel + ")가 라벨 " + jobs.size() + "장 출력을 완료했습니다.";
+                    }
+                    SystemClock.sleep(150);
+                }
+            } else {
+                SystemClock.sleep(350);
+            }
+            return "ZT411 BT (" + dpiLabel + ")로 라벨 " + jobs.size() + "장을 전송했습니다.";
+        } finally {
+            if (socket != null) {
+                try { socket.close(); } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    private static void drainStream(InputStream in) throws IOException {
+        byte[] buf = new byte[512];
+        while (in.available() > 0) {
+            int n = in.read(buf, 0, Math.min(buf.length, in.available()));
+            if (n <= 0) break;
+        }
+    }
+
+    private static void writeStream(OutputStream out, byte[] data) throws IOException {
+        for (int pos = 0; pos < data.length; ) {
+            int len = Math.min(4096, data.length - pos);
+            out.write(data, pos, len);
+            out.flush();
+            pos += len;
+        }
+    }
+
+    private static String readZebraStreamResponse(InputStream in, int expectedEtx, int timeoutMs) throws IOException {
+        long end = SystemClock.elapsedRealtime() + timeoutMs;
+        byte[] chunk = new byte[512];
+        StringBuilder sb = new StringBuilder();
+        int etxCount = 0;
+        int nlCount = 0;
+        while (SystemClock.elapsedRealtime() < end) {
+            int avail = in.available();
+            if (avail <= 0) {
+                if (sb.length() > 0 && (etxCount >= expectedEtx || nlCount >= expectedEtx)) break;
+                SystemClock.sleep(30);
+                continue;
+            }
+            int n = in.read(chunk, 0, Math.min(chunk.length, avail));
+            if (n <= 0) break;
+            for (int i = 0; i < n; i++) {
+                int ch = chunk[i] & 0xFF;
+                if (ch == 0x03) etxCount++;
+                if (ch == '\n') nlCount++;
+                sb.append((char) ch);
+            }
+            if (etxCount >= expectedEtx || nlCount >= expectedEtx) break;
+        }
+        return sb.toString();
     }
 
     private String transferBrother() throws Exception {
@@ -404,7 +681,7 @@ final class UsbPrintJob {
             if ((packet[0] & 255) != 128 || packet[1] != 32)
                 throw new IOException("프린터 상태 응답을 읽을 수 없습니다.");
             if (packet[8] != 0 || packet[9] != 0 || packet[18] == 2)
-                throw new IOException(String.format(java.util.Locale.ROOT,
+                throw new IOException(String.format(Locale.ROOT,
                     "프린터 오류 (%02X/%02X). 테이프와 덮개, 프린터 화면을 확인해 주세요.",
                     packet[8] & 255, packet[9] & 255));
             if (packet[18] == expected) return packet;

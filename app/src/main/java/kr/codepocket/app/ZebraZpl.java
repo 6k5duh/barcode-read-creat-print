@@ -11,12 +11,13 @@ final class ZebraZpl {
     static final int DEFAULT_DPI = 203;
     static final int DEFAULT_WIDTH_MM = 55;
     static final int DEFAULT_PAPER_HEIGHT_MM = 41;
-    static final int DEFAULT_PRINT_HEIGHT_MM = 25;
-    static final int DEFAULT_TOP_OFFSET_MM = 0;
+    static final int DEFAULT_LEFT_MM = 21;
+    static final int DEFAULT_RIGHT_MM = 55;
+    static final boolean DEFAULT_ROTATE_90 = true;
 
     static final int MIN_WIDTH_MM = 15, MAX_WIDTH_MM = 104;
     static final int MIN_PAPER_HEIGHT_MM = 15, MAX_PAPER_HEIGHT_MM = 999;
-    static final int MIN_PRINT_HEIGHT_MM = 10;
+    static final int MIN_PRINT_WIDTH_MM = 10;
 
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
     private static final Pattern DPI_IN_MODEL = Pattern.compile("(203|300|600)\\s*dpi", Pattern.CASE_INSENSITIVE);
@@ -24,33 +25,37 @@ final class ZebraZpl {
     static final class LabelSpec {
         final int widthMm;
         final int paperHeightMm;
-        final int printHeightMm;
-        final int topOffsetMm;
+        final int leftMm;
+        final int rightMm;
+        final boolean rotate90;
 
-        LabelSpec(int widthMm, int paperHeightMm, int printHeightMm, int topOffsetMm) {
-            validate(widthMm, paperHeightMm, printHeightMm, topOffsetMm);
+        LabelSpec(int widthMm, int paperHeightMm, int leftMm, int rightMm, boolean rotate90) {
+            validate(widthMm, paperHeightMm, leftMm, rightMm);
             this.widthMm = widthMm;
             this.paperHeightMm = paperHeightMm;
-            this.printHeightMm = printHeightMm;
-            this.topOffsetMm = topOffsetMm;
+            this.leftMm = leftMm;
+            this.rightMm = rightMm;
+            this.rotate90 = rotate90;
         }
 
-        static void validate(int widthMm, int paperHeightMm, int printHeightMm, int topOffsetMm) {
+        int printWidthMm() {
+            return rightMm - leftMm;
+        }
+
+        static void validate(int widthMm, int paperHeightMm, int leftMm, int rightMm) {
             if (widthMm < MIN_WIDTH_MM || widthMm > MAX_WIDTH_MM)
-                throw new Symbol.InputError("라벨 가로는 " + MIN_WIDTH_MM + "~" + MAX_WIDTH_MM + " mm로 입력해 주세요.");
+                throw new Symbol.InputError("용지 가로는 " + MIN_WIDTH_MM + "~" + MAX_WIDTH_MM + " mm로 입력해 주세요.");
             if (paperHeightMm < MIN_PAPER_HEIGHT_MM || paperHeightMm > MAX_PAPER_HEIGHT_MM)
                 throw new Symbol.InputError("용지 세로는 " + MIN_PAPER_HEIGHT_MM + "~" + MAX_PAPER_HEIGHT_MM + " mm로 입력해 주세요.");
-            if (printHeightMm < MIN_PRINT_HEIGHT_MM || printHeightMm > paperHeightMm)
-                throw new Symbol.InputError("인쇄 세로는 " + MIN_PRINT_HEIGHT_MM + "~" + paperHeightMm + " mm로 입력해 주세요.");
-            if (topOffsetMm < 0 || topOffsetMm + printHeightMm > paperHeightMm)
-                throw new Symbol.InputError("상단 여백은 0~" + (paperHeightMm - printHeightMm) + " mm로 입력해 주세요.");
+            if (leftMm < 0 || leftMm > widthMm - MIN_PRINT_WIDTH_MM)
+                throw new Symbol.InputError("인쇄 시작 가로는 0~" + (widthMm - MIN_PRINT_WIDTH_MM) + " mm로 입력해 주세요.");
+            if (rightMm < leftMm + MIN_PRINT_WIDTH_MM || rightMm > widthMm)
+                throw new Symbol.InputError("인쇄 끝 가로는 " + (leftMm + MIN_PRINT_WIDTH_MM) + "~" + widthMm + " mm로 입력해 주세요.");
         }
 
         String summary() {
-            if (topOffsetMm > 0) {
-                return widthMm + "×" + paperHeightMm + " mm (인쇄 " + printHeightMm + " mm, 상단 +" + topOffsetMm + " mm)";
-            }
-            return widthMm + "×" + paperHeightMm + " mm (인쇄 영역 " + widthMm + "×" + printHeightMm + " mm)";
+            return widthMm + "×" + paperHeightMm + " mm · 가로 " + leftMm + "~" + rightMm + " mm"
+                + (rotate90 ? " (90° 회전)" : "");
         }
     }
 
@@ -87,6 +92,24 @@ final class ZebraZpl {
 
     static int mmToDots(double mm, int dpi) {
         return Math.max(1, (int) Math.round(mm * dpi / 25.4));
+    }
+
+    static int mmToOffsetDots(double mm, int dpi) {
+        return Math.max(0, (int) Math.round(mm * dpi / 25.4));
+    }
+
+    /** Rotate an ARGB pixel buffer 90 degrees clockwise (srcW x srcH -> srcH x srcW). */
+    static int[] rotateClockwise(int[] src, int srcW, int srcH) {
+        int[] dst = new int[srcW * srcH];
+        int dstW = srcH;
+        for (int y = 0; y < srcH; y++) {
+            int srcRow = y * srcW;
+            int dx = srcH - 1 - y;
+            for (int x = 0; x < srcW; x++) {
+                dst[x * dstW + dx] = src[srcRow + x];
+            }
+        }
+        return dst;
     }
 
     /** Parse Zebra ~HI response (e.g. "<STX>ZT411-300dpi,V93.21.29Z,12,8192KB,...<ETX>") to DPI. Returns 0 if unknown. */
@@ -148,18 +171,16 @@ final class ZebraZpl {
         catch (NumberFormatException e) { return 0; }
     }
 
-    /** Render a generated barcode Symbol into an ARGB pixel buffer sized to the ZT411 print area. */
-    static int[] generatedPixels(Symbol code, LabelSpec spec, int dpi, int barHeight) {
-        int width = mmToDots(spec.widthMm, dpi);
-        int height = mmToDots(spec.printHeightMm, dpi);
+    /** Render a generated barcode Symbol into an upright ARGB pixel buffer of size width x height dots. */
+    static int[] generatedPixels(Symbol code, int width, int height, int dpi, int barHeight, String areaDesc) {
         if (width < code.minWidth()) {
-            throw new Symbol.InputError("선택한 라벨 가로(" + spec.widthMm + " mm)에 인쇄하기에는 코드 내용이 너무 깁니다.");
+            throw new Symbol.InputError("선택한 인쇄 영역(" + areaDesc + ")에 인쇄하기에는 코드 내용이 너무 깁니다.");
         }
         int[] pixels = new int[width * height];
         Arrays.fill(pixels, 0xffffffff);
         int mw = code.modules.getWidth();
         int mh = code.modules.getHeight();
-        int marginY = Math.max(4, dpi / 50);
+        int marginY = Math.max(8, dpi / 12);
         if (code.linear) {
             double scale = (double) width / code.minWidth();
             int left = (int) Math.round((width - mw * scale) / 2);
@@ -182,8 +203,8 @@ final class ZebraZpl {
         } else {
             int scale = Math.min(width / code.minWidth(), height / code.minHeight());
             if (scale < 1) {
-                throw new Symbol.InputError("이 코드는 설정된 인쇄 영역(" + spec.widthMm + "×" + spec.printHeightMm
-                    + " mm)에 들어가지 않습니다. 내용을 줄이거나 라벨 크기를 키워 주세요.");
+                throw new Symbol.InputError("이 코드는 설정된 인쇄 영역(" + areaDesc
+                    + ")에 들어가지 않습니다. 내용을 줄이거나 라벨 크기를 키워 주세요.");
             }
             int left = (width - mw * scale) / 2;
             int top = (height - mh * scale) / 2;

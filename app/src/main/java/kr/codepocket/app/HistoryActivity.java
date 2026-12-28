@@ -1,12 +1,15 @@
 package kr.codepocket.app;
 
+import android.Manifest;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -27,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 public class HistoryActivity extends ThemedActivity {
+    private static final int REQ_BT_PERMISSION = 14;
     private final Set<Long> selected = new HashSet<>();
     private final Set<Long> missingImages = Collections.synchronizedSet(new HashSet<>());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -39,6 +43,7 @@ public class HistoryActivity extends ThemedActivity {
     private ScanHistory history;
     private CursorAdapter adapter;
     private AlertDialog activeDialog;
+    private Runnable pendingBtAction;
     private volatile boolean destroyed;
     private boolean deleting;
     private int thumbTargetPx;
@@ -149,7 +154,13 @@ public class HistoryActivity extends ThemedActivity {
         printerStatus = label("", 15, ink, false);
         printerStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         printerRow.addView(printerStatus, new LinearLayout.LayoutParams(0, -2, 1));
-        refreshPrinterButton = actionButton("갱신", false, v -> updatePrinterStatus());
+        refreshPrinterButton = actionButton("갱신", false, v -> {
+            if (UsbPrintJob.selectedPrinter(this).bluetooth && !UsbPrintJob.hasBluetoothPermission(this)) {
+                withBluetoothPermission(this::updatePrinterStatus);
+            } else {
+                updatePrinterStatus();
+            }
+        });
         printerRow.addView(refreshPrinterButton);
         updatePrinterStatus();
         root.addView(printerRow, new LinearLayout.LayoutParams(-1, -2));
@@ -172,6 +183,31 @@ public class HistoryActivity extends ThemedActivity {
     @Override protected void onResume() {
         super.onResume();
         updatePrinterStatus();
+    }
+
+    private void withBluetoothPermission(Runnable action) {
+        if (UsbPrintJob.hasBluetoothPermission(this)) {
+            action.run();
+            return;
+        }
+        pendingBtAction = action;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, REQ_BT_PERMISSION);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int id, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(id, permissions, grants);
+        if (id == REQ_BT_PERMISSION) {
+            Runnable action = pendingBtAction;
+            pendingBtAction = null;
+            updatePrinterStatus();
+            if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) {
+                if (action != null) action.run();
+            } else {
+                toast("블루투스 프린터를 사용하려면 근처 기기(블루투스) 권한을 허용해 주세요.");
+            }
+        }
     }
 
     private void updatePrinterStatus() {
@@ -308,28 +344,32 @@ public class HistoryActivity extends ThemedActivity {
         if (fronts.isEmpty()) return;
         final UsbPrintJob.Printer printer = UsbPrintJob.selectedPrinter(this);
         final Context appContext = getApplicationContext();
-        try {
-            if (printer == UsbPrintJob.Printer.ZT411) {
-                final ZebraZpl.LabelSpec spec = UsbPrintJob.zt411LabelSpec(this);
-                UsbPrintJob.startBatch(this, printer, dpi -> {
-                    List<byte[]> jobs = new ArrayList<>(fronts.size());
-                    for (FrontLabel front : fronts) {
-                        jobs.add(PrintJobs.zebraFrontLabel(appContext, front, spec, dpi));
-                    }
-                    return jobs;
-                });
-            } else {
-                UsbPrintJob.startBatch(this, printer, dpi -> {
-                    List<byte[]> jobs = new ArrayList<>(fronts.size());
-                    for (FrontLabel front : fronts) {
-                        jobs.add(PrintJobs.brotherFrontLabel(appContext, front));
-                    }
-                    return jobs;
-                });
+        Runnable run = () -> {
+            try {
+                if (printer.isZebra()) {
+                    final ZebraZpl.LabelSpec spec = UsbPrintJob.zt411LabelSpec(this);
+                    UsbPrintJob.startBatch(this, printer, dpi -> {
+                        List<byte[]> jobs = new ArrayList<>(fronts.size());
+                        for (FrontLabel front : fronts) {
+                            jobs.add(PrintJobs.zebraFrontLabel(appContext, front, spec, dpi));
+                        }
+                        return jobs;
+                    });
+                } else {
+                    UsbPrintJob.startBatch(this, printer, dpi -> {
+                        List<byte[]> jobs = new ArrayList<>(fronts.size());
+                        for (FrontLabel front : fronts) {
+                            jobs.add(PrintJobs.brotherFrontLabel(appContext, front));
+                        }
+                        return jobs;
+                    });
+                }
+            } catch (IOException e) {
+                toast(e.getMessage());
             }
-        } catch (IOException e) {
-            toast(e.getMessage());
-        }
+        };
+        if (printer.bluetooth) withBluetoothPermission(run);
+        else run.run();
     }
 
     private static boolean isCode39Format(String format) {
@@ -353,8 +393,9 @@ public class HistoryActivity extends ThemedActivity {
                 return;
             }
         }
-        if (UsbPrintJob.selectedPrinter(this) == UsbPrintJob.Printer.ZT411) {
-            printBarcodesZebraDialog(records, symbols, hasCode39);
+        UsbPrintJob.Printer printer = UsbPrintJob.selectedPrinter(this);
+        if (printer.isZebra()) {
+            printBarcodesZebraDialog(records, symbols, hasCode39, printer);
         } else {
             printBarcodesBrotherDialog(records, symbols, hasCode39);
         }
@@ -410,15 +451,20 @@ public class HistoryActivity extends ThemedActivity {
         });
     }
 
-    private void printBarcodesZebraDialog(List<ScanHistory.Record> records, List<Symbol> symbols, boolean hasCode39) {
+    private void printBarcodesZebraDialog(List<ScanHistory.Record> records, List<Symbol> symbols,
+                                          boolean hasCode39, UsbPrintJob.Printer printer) {
         ZebraZpl.LabelSpec current = UsbPrintJob.zt411LabelSpec(this);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(24), dp(4), dp(24), 0);
         EditText widthField = dimension(panel, "용지 가로 (mm)", current.widthMm);
         EditText paperHeightField = dimension(panel, "용지 세로 (mm)", current.paperHeightMm);
-        EditText printHeightField = dimension(panel, "인쇄 세로 (mm)", current.printHeightMm);
-        EditText topOffsetField = dimension(panel, "상단 시작 위치 (mm)", current.topOffsetMm);
+        EditText leftField = dimension(panel, "인쇄 시작 가로 (mm)", current.leftMm);
+        EditText rightField = dimension(panel, "인쇄 끝 가로 (mm)", current.rightMm);
+        CheckBox rotateBox = new CheckBox(this);
+        rotateBox.setText("90° 시계방향 회전 (세로 출력)");
+        rotateBox.setChecked(current.rotate90);
+        add(panel, rotateBox, 10);
         final CheckBox captionCheck;
         if (hasCode39) {
             captionCheck = new CheckBox(this);
@@ -428,44 +474,48 @@ public class HistoryActivity extends ThemedActivity {
         } else {
             captionCheck = null;
         }
-        add(panel, label("DPI는 USB 연결 시 자동 감지됩니다. (" + records.size() + "장)", 14, muted, false), 8);
+        add(panel, label("DPI는 " + (printer.bluetooth ? "블루투스" : "USB") + " 연결 시 자동 감지됩니다. (" + records.size() + "장)", 14, muted, false), 8);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
         AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("ZT411 출력 · " + records.size() + "장")
+            .setTitle(printer.shortName + " 출력 · " + records.size() + "장")
             .setView(scroll)
             .setNegativeButton("취소", null)
             .setPositiveButton("출력", null).create();
         showDialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            int w, ph, prh, top;
+            int w, ph, left, right;
             try { w = Integer.parseInt(widthField.getText().toString().trim()); }
             catch (NumberFormatException e) { widthField.setError("정수 mm로 입력해 주세요."); return; }
             try { ph = Integer.parseInt(paperHeightField.getText().toString().trim()); }
             catch (NumberFormatException e) { paperHeightField.setError("정수 mm로 입력해 주세요."); return; }
-            try { prh = Integer.parseInt(printHeightField.getText().toString().trim()); }
-            catch (NumberFormatException e) { printHeightField.setError("정수 mm로 입력해 주세요."); return; }
-            try { top = Integer.parseInt(topOffsetField.getText().toString().trim()); }
-            catch (NumberFormatException e) { topOffsetField.setError("정수 mm로 입력해 주세요."); return; }
+            try { left = Integer.parseInt(leftField.getText().toString().trim()); }
+            catch (NumberFormatException e) { leftField.setError("정수 mm로 입력해 주세요."); return; }
+            try { right = Integer.parseInt(rightField.getText().toString().trim()); }
+            catch (NumberFormatException e) { rightField.setError("정수 mm로 입력해 주세요."); return; }
             final ZebraZpl.LabelSpec spec;
-            try { spec = new ZebraZpl.LabelSpec(w, ph, prh, top); }
+            try { spec = new ZebraZpl.LabelSpec(w, ph, left, right, rotateBox.isChecked()); }
             catch (Symbol.InputError e) { toast(e.getMessage()); return; }
             final boolean showCaption = captionCheck != null && captionCheck.isChecked();
             UsbPrintJob.saveZt411LabelSpec(this, spec);
             dialog.dismiss();
-            try {
-                UsbPrintJob.startBatch(this, UsbPrintJob.Printer.ZT411, dpi -> {
-                    List<byte[]> jobs = new ArrayList<>(symbols.size());
-                    for (int i = 0; i < symbols.size(); i++) {
-                        String cap = (showCaption && isCode39Format(records.get(i).format))
-                            ? PrintJobs.visibleCaption(records.get(i).value) : "";
-                        jobs.add(PrintJobs.zebraSymbol(symbols.get(i), spec, cap, dpi));
-                    }
-                    return jobs;
-                });
-            } catch (IOException e) {
-                toast(e.getMessage());
-            }
+            Runnable run = () -> {
+                try {
+                    UsbPrintJob.startBatch(this, printer, dpi -> {
+                        List<byte[]> jobs = new ArrayList<>(symbols.size());
+                        for (int i = 0; i < symbols.size(); i++) {
+                            String cap = (showCaption && isCode39Format(records.get(i).format))
+                                ? PrintJobs.visibleCaption(records.get(i).value) : "";
+                            jobs.add(PrintJobs.zebraSymbol(symbols.get(i), spec, cap, dpi));
+                        }
+                        return jobs;
+                    });
+                } catch (IOException e) {
+                    toast(e.getMessage());
+                }
+            };
+            if (printer.bluetooth) withBluetoothPermission(run);
+            else run.run();
         });
     }
 
