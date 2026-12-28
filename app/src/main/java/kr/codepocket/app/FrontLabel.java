@@ -69,12 +69,17 @@ final class FrontLabel {
 
     byte[] pdf(boolean thermal) throws WriterException { return pdf(180.0, thermal); }
 
-    byte[] pdf(double dpi, boolean thermal) throws WriterException {
+    BitMatrix dataMatrix() throws WriterException {
         BitMatrix matrix = cachedMatrix;
         if (matrix == null) {
             matrix = Symbol.create(payload, BarcodeFormat.DATA_MATRIX).modules;
             cachedMatrix = matrix;
         }
+        return matrix;
+    }
+
+    byte[] pdf(double dpi, boolean thermal) throws WriterException {
+        BitMatrix matrix = dataMatrix();
         int mw = matrix.getWidth(), mh = matrix.getHeight();
         StringBuilder page = new StringBuilder(mw * mh * 6 + 512);
         page.append("q\n2.83464567 0 0 2.83464567 0 0 cm\n0 g\n");

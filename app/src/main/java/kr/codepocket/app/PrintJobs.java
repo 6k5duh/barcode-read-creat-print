@@ -6,15 +6,23 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.pdf.PdfDocument;
 import android.graphics.pdf.PdfRenderer;
 import android.os.ParcelFileDescriptor;
+import com.google.zxing.WriterException;
+import com.google.zxing.common.BitMatrix;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 
 /** Shared print-rendering helpers for MainActivity and HistoryActivity. */
 final class PrintJobs {
+    static final float ZEBRA_FRONT_WIDTH_MM = 41f;
+    static final float ZEBRA_FRONT_HEIGHT_MM = 34f;
+
     private PrintJobs() {}
 
     static FrontLabel tryFrontLabel(String raw) {
@@ -123,7 +131,7 @@ final class PrintJobs {
                 Math.max(1, paperWidthDots - originX));
             int logicalW = spec.rotate90 ? paperHeightDots : printWidthDots;
             int logicalH = spec.rotate90 ? printWidthDots : paperHeightDots;
-            image = renderZebraPdf(context, front.pdf(dpi, false), logicalW, logicalH, dpi);
+            image = renderZebraFrontLabel(front, logicalW, logicalH, dpi);
             int[] pixels = new int[logicalW * logicalH];
             image.getPixels(pixels, 0, logicalW, 0, 0, logicalW, logicalH);
             if (spec.rotate90) {
@@ -133,6 +141,169 @@ final class PrintJobs {
                 paperWidthDots, paperHeightDots, originX, 0);
         } finally {
             if (image != null) image.recycle();
+        }
+    }
+
+    /** Render ZT411-specific 41×34 mm front label into an ARGB Bitmap at the given dimensions and DPI. */
+    static Bitmap renderZebraFrontLabel(FrontLabel front, int width, int height, float dpi) throws WriterException {
+        Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        try {
+            drawZebraFrontLabel(new Canvas(image), front, width, height, dpi);
+            return image;
+        } catch (WriterException | RuntimeException e) {
+            image.recycle();
+            throw e;
+        }
+    }
+
+    /** Export ZT411-specific 41×34 mm front label as a real-size vector PDF. */
+    static byte[] zebraFrontLabelPdf(FrontLabel front) throws WriterException, IOException {
+        int pageW = Math.round(ZEBRA_FRONT_WIDTH_MM * 72f / 25.4f);
+        int pageH = Math.round(ZEBRA_FRONT_HEIGHT_MM * 72f / 25.4f);
+        int w300 = ZebraZpl.mmToDots(ZEBRA_FRONT_WIDTH_MM, 300);
+        int h300 = ZebraZpl.mmToDots(ZEBRA_FRONT_HEIGHT_MM, 300);
+        PdfDocument doc = new PdfDocument();
+        try {
+            PdfDocument.Page page = doc.startPage(new PdfDocument.PageInfo.Builder(pageW, pageH, 1).create());
+            Canvas canvas = page.getCanvas();
+            canvas.save();
+            canvas.scale(pageW / (float) w300, pageH / (float) h300);
+            drawZebraFrontLabel(canvas, front, w300, h300, 300f);
+            canvas.restore();
+            doc.finishPage(page);
+            ByteArrayOutputStream out = new ByteArrayOutputStream(8192);
+            doc.writeTo(out);
+            return out.toByteArray();
+        } finally {
+            doc.close();
+        }
+    }
+
+    /**
+     * Draw the Zebra ZT411 41×34 mm front label layout (upright; rotated 90° CW into 21~55 mm on print).
+     * RH: Data Matrix top-left, 3-line bold sans-serif details top-right (tall condensed dir/color), large serial bottom.
+     * LH: 3-line details top-left, Data Matrix top-right, large serial bottom.
+     */
+    static void drawZebraFrontLabel(Canvas canvas, FrontLabel front, int width, int height, float dpi)
+            throws WriterException {
+        canvas.drawColor(Color.WHITE);
+        float dpmm = dpi / 25.4f;
+        float fit = Math.min(1f, Math.min(width / (ZEBRA_FRONT_WIDTH_MM * dpmm),
+            height / (ZEBRA_FRONT_HEIGHT_MM * dpmm)));
+        float mm = dpmm * fit;
+        float ox = (width - ZEBRA_FRONT_WIDTH_MM * mm) / 2f;
+        float oy = (height - ZEBRA_FRONT_HEIGHT_MM * mm) / 2f;
+
+        // 1. Sharp integer-dot Data Matrix (13.6 × 13.6 mm box at top-left for RH, top-right for LH)
+        BitMatrix matrix = front.dataMatrix();
+        int mw = matrix.getWidth(), mh = matrix.getHeight();
+        int dotsPerModule = (int) Math.floor(13.8f * mm / Math.max(mw, mh));
+        if (dotsPerModule < 2) {
+            throw new IllegalArgumentException("라벨에 선명하게 인쇄하기에는 원문이 너무 깁니다.");
+        }
+        float dmW = mw * dotsPerModule;
+        float dmH = mh * dotsPerModule;
+        float dmBoxLeftMm = front.leftHand ? 23.2f : 4.2f;
+        float dmBoxTopMm = 2.8f;
+        float dmLeft = Math.round(ox + (dmBoxLeftMm + 6.8f) * mm - dmW / 2f);
+        float dmTop = Math.round(oy + (dmBoxTopMm + 6.8f) * mm - dmH / 2f);
+        Paint dmPaint = new Paint();
+        dmPaint.setAntiAlias(false);
+        dmPaint.setStyle(Paint.Style.FILL);
+        dmPaint.setColor(Color.BLACK);
+        for (int y = 0; y < mh; y++) {
+            float topY = dmTop + y * dotsPerModule;
+            for (int x = 0; x < mw; ) {
+                if (!matrix.get(x, y)) { x++; continue; }
+                int runStart = x++;
+                while (x < mw && matrix.get(x, y)) x++;
+                canvas.drawRect(dmLeft + runStart * dotsPerModule, topY,
+                    dmLeft + x * dotsPerModule, topY + dotsPerModule, dmPaint);
+            }
+        }
+
+        // 2. Top-side 3-line bold sans-serif details aligned with the Data Matrix band
+        float colLeft = ox + (front.leftHand ? 3.8f : 19.5f) * mm;
+        float colWidth = 17.7f * mm;
+        float colRight = colLeft + colWidth;
+        Typeface boldSans = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD);
+        Typeface regularSans = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL);
+        Rect bounds = new Rect();
+
+        // Line 1: Date (e.g., 20261228)
+        Paint line1 = makeCapPaint(boldSans, 2.85f * mm, 0.92f, 0f, bounds);
+        float baseline1 = oy + 2.8f * mm - bounds.top;
+        fitPaintWidth(line1, front.date, colWidth);
+        canvas.drawText(front.date, colLeft, baseline1, line1);
+
+        // Line 2: Identifier (e.g., AOSBR0001)
+        Paint line2 = makeCapPaint(boldSans, 3.15f * mm, 0.80f, 0f, bounds);
+        float baseline2 = oy + 6.6f * mm - bounds.top;
+        fitPaintWidth(line2, front.identifier, colWidth);
+        canvas.drawText(front.identifier, colLeft, baseline2, line2);
+
+        // Line 3: Tall condensed Direction (left) + Color (right) matching ZT411 sample
+        Paint line3 = makeCapPaint(boldSans, 4.45f * mm, 0.56f, 0f, bounds);
+        float baseline3 = oy + 10.9f * mm - bounds.top;
+        float dirW = line3.measureText(front.direction);
+        float colorW = line3.measureText(front.color);
+        float minGap = 1.8f * mm;
+        float line3Span = colWidth - 0.5f * mm;
+        if (dirW + colorW + minGap > line3Span && (dirW + colorW) > 0f) {
+            float shrink = Math.max(0.35f, (line3Span - minGap) / (dirW + colorW));
+            line3.setTextScaleX(line3.getTextScaleX() * shrink);
+        }
+        canvas.drawText(front.direction, colLeft, baseline3, line3);
+        line3.setTextAlign(Paint.Align.RIGHT);
+        canvas.drawText(front.color, colRight - 0.5f * mm, baseline3, line3);
+
+        // 3. Large clean sans-serif Serial code across the bottom (e.g., FL60, PD17)
+        float serialLeft = ox + 5.1f * mm;
+        float maxSerialWidth = 31.4f * mm;
+        Paint serialPaint = makeCapPaint(regularSans, 7.25f * mm, 1.02f, 0.05f, bounds);
+        float serialBaseline = oy + 19.7f * mm - bounds.top;
+        float measuredSerial = serialPaint.measureText(front.serial);
+        if (measuredSerial > maxSerialWidth) {
+            serialPaint.setLetterSpacing(0f);
+            measuredSerial = serialPaint.measureText(front.serial);
+        }
+        if (measuredSerial > maxSerialWidth && measuredSerial > 0f) {
+            float ratio = maxSerialWidth / measuredSerial;
+            if (ratio >= 0.65f) {
+                serialPaint.setTextScaleX(serialPaint.getTextScaleX() * ratio);
+            } else {
+                serialPaint.setTextScaleX(serialPaint.getTextScaleX() * 0.65f);
+                float afterCondense = serialPaint.measureText(front.serial);
+                if (afterCondense > maxSerialWidth && afterCondense > 0f) {
+                    serialPaint.setTextSize(serialPaint.getTextSize() * (maxSerialWidth / afterCondense));
+                    serialPaint.getTextBounds("H0", 0, 2, bounds);
+                    serialBaseline = oy + 19.7f * mm + (7.25f * mm - bounds.height()) / 2f - bounds.top;
+                }
+            }
+        }
+        canvas.drawText(front.serial, serialLeft, serialBaseline, serialPaint);
+    }
+
+    private static Paint makeCapPaint(Typeface typeface, float capHeightPx, float scaleX,
+                                      float letterSpacing, Rect outBounds) {
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.BLACK);
+        paint.setTypeface(typeface);
+        paint.setTextScaleX(scaleX);
+        if (letterSpacing != 0f) paint.setLetterSpacing(letterSpacing);
+        paint.setTextSize(capHeightPx / 0.72f);
+        paint.getTextBounds("H0", 0, 2, outBounds);
+        if (outBounds.height() > 0) {
+            paint.setTextSize(paint.getTextSize() * (capHeightPx / outBounds.height()));
+            paint.getTextBounds("H0", 0, 2, outBounds);
+        }
+        return paint;
+    }
+
+    private static void fitPaintWidth(Paint paint, String text, float maxWidth) {
+        float measured = paint.measureText(text);
+        if (measured > maxWidth && measured > 0f) {
+            paint.setTextScaleX(paint.getTextScaleX() * (maxWidth / measured));
         }
     }
 
@@ -152,30 +323,6 @@ final class PrintJobs {
                 scale.setScale(factor, factor);
                 if (print) scale.postTranslate(0, -21); // 24 mm spans 170 dots, with 128 printable in the middle.
                 page.render(image, null, scale, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
-                return image;
-            }
-        } finally { file.delete(); }
-    }
-
-    static Bitmap renderZebraPdf(Context context, byte[] pdf, int width, int height, int dpi) throws IOException {
-        File file = File.createTempFile("front-label-zpl-", ".pdf", context.getCacheDir());
-        try {
-            try (FileOutputStream out = new FileOutputStream(file)) { out.write(pdf); }
-            try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
-                 PdfRenderer renderer = new PdfRenderer(fd);
-                 PdfRenderer.Page page = renderer.openPage(0)) {
-                Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                image.eraseColor(Color.WHITE);
-                float pdfDotsW = FrontLabel.WIDTH_MM * dpi / 25.4f;
-                float pdfDotsH = FrontLabel.HEIGHT_MM * dpi / 25.4f;
-                float fit = Math.min(1f, Math.min(width / pdfDotsW, height / pdfDotsH));
-                float scaleFactor = (dpi / 72f) * fit;
-                float dx = Math.round((width - pdfDotsW * fit) / 2f);
-                float dy = Math.round((height - pdfDotsH * fit) / 2f);
-                Matrix matrix = new Matrix();
-                matrix.setScale(scaleFactor, scaleFactor);
-                matrix.postTranslate(dx, dy);
-                page.render(image, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
                 return image;
             }
         } finally { file.delete(); }

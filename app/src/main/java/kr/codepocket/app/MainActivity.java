@@ -518,19 +518,29 @@ public class MainActivity extends ThemedActivity {
         final FrontLabel front;
         try { front = resolveFrontLabel(raw); }
         catch (IllegalArgumentException e) { toast(e.getMessage()); return; }
+        final UsbPrintJob.Printer currentPrinter = UsbPrintJob.selectedPrinter(this);
+        final boolean zebraFormat = currentPrinter.isZebra();
         frontDialogPending = true;
-        final byte[] existingPdf = raw.equals(cachedFrontRaw) ? cachedFrontPdf : null;
+        final byte[] existingPdf = (!zebraFormat && raw.equals(cachedFrontRaw)) ? cachedFrontPdf : null;
         submitWorker(() -> {
             Bitmap renderedPreview = null;
             try {
-                final byte[] pdf = existingPdf != null ? existingPdf : front.pdf();
-                renderedPreview = labelPreview(pdf);
+                final byte[] brotherPdf;
+                if (zebraFormat) {
+                    brotherPdf = null;
+                    int previewW = Math.round(PrintJobs.ZEBRA_FRONT_WIDTH_MM * 24f);
+                    int previewH = Math.round(PrintJobs.ZEBRA_FRONT_HEIGHT_MM * 24f);
+                    renderedPreview = PrintJobs.renderZebraFrontLabel(front, previewW, previewH, 24f * 25.4f);
+                } else {
+                    brotherPdf = existingPdf != null ? existingPdf : front.pdf();
+                    renderedPreview = labelPreview(brotherPdf);
+                }
                 final Bitmap preview = renderedPreview;
                 renderedPreview = null;
                 runOnUiThread(() -> {
                     frontDialogPending = false;
                     if (isFinishing() || isDestroyed()) { preview.recycle(); return; }
-                    if (raw.equals(cachedFrontRaw)) cachedFrontPdf = pdf;
+                    if (!zebraFormat && raw.equals(cachedFrontRaw)) cachedFrontPdf = brotherPdf;
                     LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(dp(16), dp(10), dp(16), 0);
                     ImageView view = new ImageView(this); view.setAdjustViewBounds(true); view.setImageBitmap(preview);
                     view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
@@ -541,10 +551,9 @@ public class MainActivity extends ThemedActivity {
                         }
                     });
                     view.setContentDescription(front.serial + " " + front.direction + " " + front.color); add(panel, view, 0);
-                    UsbPrintJob.Printer currentPrinter = UsbPrintJob.selectedPrinter(this);
-                    String sizeNote = currentPrinter.isZebra()
-                        ? "PDF 41 × 24 mm · " + currentPrinter.shortName + " " + UsbPrintJob.zt411LabelSpec(this).summary()
-                        : "테이프 폭 24 mm · 길이 41 mm";
+                    String sizeNote = zebraFormat
+                        ? "ZT411 전용 41 × 34 mm · " + currentPrinter.shortName + " " + UsbPrintJob.zt411LabelSpec(this).summary()
+                        : "PT-D600 테이프 폭 24 mm · 길이 41 mm";
                     add(panel, label(sizeNote, 16, ink, true), 10);
                     add(panel, label("실물 크기로 인쇄하려면 PDF를 선택하고 배율을 100%로 설정하세요.", 14, muted, false), 4);
                     Spinner files = new Spinner(this);
@@ -552,6 +561,7 @@ public class MainActivity extends ThemedActivity {
                     files.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, types));
                     files.setSelection(labelExportFormat); files.setContentDescription("저장 형식"); add(panel, files, 8);
                     ScrollView scroll = new ScrollView(this); scroll.addView(panel);
+                    String fileSizeTag = zebraFormat ? "-41x34mm" : "-41x24mm";
                     showDialog(new AlertDialog.Builder(this).setTitle("전면 바코드 미리보기").setView(scroll).setNegativeButton("닫기", null)
                         .setNeutralButton(currentPrinter.bluetooth ? "BT 출력" : "USB 출력", (d, w) -> printFrontLabel())
                         .setPositiveButton("저장", (d, w) -> {
@@ -559,7 +569,7 @@ public class MainActivity extends ThemedActivity {
                             String[] mime = {"application/pdf", "image/png", "image/jpeg"};
                             String[] extension = {".pdf", ".png", ".jpg"};
                             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                                .setType(mime[labelExportFormat]).putExtra(Intent.EXTRA_TITLE, front.serial.replace('/', '-') + "-41x24mm" + extension[labelExportFormat]), 13);
+                                .setType(mime[labelExportFormat]).putExtra(Intent.EXTRA_TITLE, front.serial.replace('/', '-') + fileSizeTag + extension[labelExportFormat]), 13);
                         }).create());
                 });
             } catch (IllegalArgumentException e) {
@@ -574,13 +584,25 @@ public class MainActivity extends ThemedActivity {
     private void saveFrontLabel(Uri uri) {
         final String raw = result;
         final int format = labelExportFormat;
+        final boolean zebraFormat = UsbPrintJob.selectedPrinter(this).isZebra();
         final FrontLabel cached = raw.equals(cachedFrontRaw) ? cachedFront : null;
-        final byte[] cachedPdf = raw.equals(cachedFrontRaw) ? cachedFrontPdf : null;
+        final byte[] cachedPdf = (!zebraFormat && raw.equals(cachedFrontRaw)) ? cachedFrontPdf : null;
         submitWorker(() -> {
             Bitmap image = null;
             try {
-                byte[] pdf = cachedPdf != null ? cachedPdf : (cached != null ? cached : new FrontLabel(raw)).pdf();
-                if (format != 0) image = labelPreview(pdf);
+                FrontLabel front = cached != null ? cached : new FrontLabel(raw);
+                byte[] pdf;
+                if (zebraFormat) {
+                    pdf = format == 0 ? PrintJobs.zebraFrontLabelPdf(front) : null;
+                    if (format != 0) {
+                        int outW = Math.round(PrintJobs.ZEBRA_FRONT_WIDTH_MM * 24f);
+                        int outH = Math.round(PrintJobs.ZEBRA_FRONT_HEIGHT_MM * 24f);
+                        image = PrintJobs.renderZebraFrontLabel(front, outW, outH, 24f * 25.4f);
+                    }
+                } else {
+                    pdf = cachedPdf != null ? cachedPdf : front.pdf();
+                    if (format != 0) image = labelPreview(pdf);
+                }
                 try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
                     if (out == null) throw new IOException();
                     if (format == 0) out.write(pdf);

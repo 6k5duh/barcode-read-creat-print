@@ -1,12 +1,12 @@
 # 코드포켓 · 개발 인수인계
 
-코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600(USB OTG)과 Zebra ZT411(USB OTG · 블루투스 SPP)에 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.21**을 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.21 APK](apk/CodePocket-1.21.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
+코드포켓은 광고 없이 기기 안에서 바코드를 읽고 만들며, Brother PT-D600(USB OTG)과 Zebra ZT411(USB OTG · 블루투스 SPP)에 라벨을 출력하는 Android 앱이다. 이 문서는 `main`의 **1.22**를 기준으로 한다. 이후 작업을 시작할 때는 현재 버전과 최근 커밋을 먼저 확인한다. [1.22 APK](apk/CodePocket-1.22.apk) · [버전별 APK](apk/) · [앱 버전 및 빌드 설정](app/build.gradle)
 
 코드 읽기·코드 만들기 화면 하단에는 선택한 프린터(PT-D600 / ZT411 USB / ZT411 BT)의 연결 상태와 갱신 버튼이 고정되어 있다. 케이블을 연결·분리하거나 블루투스 기기를 변경한 뒤 **갱신**을 누르면 현재 상태를 다시 읽는다. 프린터 선택, ZT411 블루투스 기기 선택, ZT411 라벨 크기는 우측 상단 톱니바퀴의 **설정**에서 변경한다. 권한, 테이프/용지 상태와 프린터 응답은 출력 시 확인한다.
 
 ## 개발 환경과 첫 빌드
 
-- 앱 ID는 `kr.codepocket.app`, 1.21의 `versionCode`는 `22`다. Android 8.0(API 26)부터 실행되며 compile SDK는 35, target SDK는 34다.
+- 앱 ID는 `kr.codepocket.app`, 1.22의 `versionCode`는 `23`다. Android 8.0(API 26)부터 실행되며 compile SDK는 35, target SDK는 34다.
 - 네이티브 Android Activity와 Java를 사용한다. Android Gradle Plugin 8.7.3, Java 소스 호환성 8, ZXing Core 3.5.3을 사용한다.
 - Android Studio에서는 저장소 루트의 `settings.gradle`이 있는 폴더를 연다. Android SDK Platform 35를 설치하고 Gradle JDK를 지정한다.
 
@@ -17,7 +17,7 @@ git log -1 --oneline
 ./gradlew :app:assembleRelease
 ```
 
-R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-release.apk`이며, `exportApk` 태스크가 `apk/CodePocket-1.21.apk`로 복사한다. 기기에 기존 배포본이 설치돼 있으면 서명이 달라 덮어쓰기가 거절될 수 있다. 기존 기기의 스캔 기록을 보존하려면 별도 테스트 기기나 에뮬레이터에 설치한다.
+R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-release.apk`이며, `exportApk` 태스크가 `apk/CodePocket-1.22.apk`로 복사한다. 기기에 기존 배포본이 설치돼 있으면 서명이 달라 덮어쓰기가 거절될 수 있다. 기존 기기의 스캔 기록을 보존하려면 별도 테스트 기기나 에뮬레이터에 설치한다.
 
 ## 변경할 기능에서 소스 찾기
 
@@ -27,8 +27,8 @@ R8 최적화가 적용된 APK 경로는 `app/build/outputs/apk/release/app-relea
 | 판독과 기록 | [ScanActivity](app/src/main/java/kr/codepocket/app/ScanActivity.java)가 카메라 프레임을 전달한다. [ScanDecoder](app/src/main/java/kr/codepocket/app/ScanDecoder.java)는 Data Matrix를 먼저 찾고, 기본 모드에서 다른 형식은 세 프레임 연속으로 값과 종류가 일치할 때 채택한다. 전용 모드는 Data Matrix만 읽는다. |
 | 기록 삭제, 출력 및 링크 | [ScanHistory](app/src/main/java/kr/codepocket/app/ScanHistory.java)는 SQLite에 이미지·종류·원문·시각을 저장한다. [HistoryActivity](app/src/main/java/kr/codepocket/app/HistoryActivity.java)는 행 ID로 선택 삭제 및 체크박스 선택 출력·상세 화면 바로 출력(전면 라벨/바코드)을 지원한다. [QrLink](app/src/main/java/kr/codepocket/app/QrLink.java)는 결과와 기록 상세에서 QR 링크를 외부 앱에 전달한다. |
 | 코드 생성 | [Symbol](app/src/main/java/kr/codepocket/app/Symbol.java)이 QR, Data Matrix, Code 128, EAN-13, Code 39를 생성한다. 앱의 CODE39FIVE 메뉴는 [Full ASCII Code 39](app/src/main/java/kr/codepocket/app/Extended39.java)로 구현했다. 별표·소문자가 든 값을 다시 읽으려면 Full ASCII 해석을 켠다. 하단 텍스트는 변환 전 입력값이다. |
-| 부품 전면 라벨 | [FrontLabel](app/src/main/java/kr/codepocket/app/FrontLabel.java)이 형식 06 원문을 파싱하고 41 × 24 mm PDF를 만든다. 원문 전체를 Data Matrix에 다시 담고 세부 정보와 큰 S값을 옆에 인쇄한다. |
-| PT-D600 / ZT411 출력 | [D600Raster](app/src/main/java/kr/codepocket/app/D600Raster.java)가 PT-D600용 180 dpi·128도트 래스터를 만들고, [ZebraZpl](app/src/main/java/kr/codepocket/app/ZebraZpl.java)이 Zebra ZT411용 ZPL II(`^GFA`), 90° 회전, `~HI`(DPI 자동 감지)/`~HS` 상태 파싱을 담당한다. [PrintJobs](app/src/main/java/kr/codepocket/app/PrintJobs.java)가 라벨·바코드 렌더링을 공통 처리하고, [UsbPrintJob](app/src/main/java/kr/codepocket/app/UsbPrintJob.java)이 USB OTG 권한과 블루투스 SPP(RFCOMM) 연결, 프린터 선택/라벨 크기 저장, 단건·일괄 전송 및 완료 응답을 처리한다. ZT411 기본 라벨 크기는 용지 55×41 mm 중 가로 21~55 mm(폭 34 mm, 세로 41 mm, 90° 시계방향 회전)이며 설정에서 수정할 수 있다. |
+| 부품 전면 라벨 | [FrontLabel](app/src/main/java/kr/codepocket/app/FrontLabel.java)이 형식 06 원문을 파싱하고 PT-D600용 41 × 24 mm PDF를 만든다. ZT411 선택 시 [PrintJobs](app/src/main/java/kr/codepocket/app/PrintJobs.java)의 전용 41 × 34 mm 레이아웃(상단 Data Matrix + 고딕 굵은 세부 정보 3줄, 하단 전체 폭 큰 S값)으로 미리보기·저장·출력한다. |
+| PT-D600 / ZT411 출력 | [D600Raster](app/src/main/java/kr/codepocket/app/D600Raster.java)가 PT-D600용 180 dpi·128도트 래스터를 만들고, [ZebraZpl](app/src/main/java/kr/codepocket/app/ZebraZpl.java)이 Zebra ZT411용 ZPL II(`^GFA`), 90° 회전, `~HI`(DPI 자동 감지)/`~HS` 상태 파싱을 담당한다. [PrintJobs](app/src/main/java/kr/codepocket/app/PrintJobs.java)가 PT-D600(41×24 mm)과 ZT411(41×34 mm) 라벨·바코드 렌더링을 프린터별로 처리하고, [UsbPrintJob](app/src/main/java/kr/codepocket/app/UsbPrintJob.java)이 USB OTG 권한과 블루투스 SPP(RFCOMM) 연결, 프린터 선택/라벨 크기 저장, 단건·일괄 전송 및 완료 응답을 처리한다. ZT411 기본 라벨 크기는 용지 55×41 mm 중 가로 21~55 mm(폭 34 mm, 세로 41 mm, 90° 시계방향 회전)이며 설정에서 수정할 수 있다. |
 
 ## 전면 라벨에서 지켜야 할 규칙
 
