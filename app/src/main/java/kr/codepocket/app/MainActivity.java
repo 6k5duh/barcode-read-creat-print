@@ -264,6 +264,64 @@ public class MainActivity extends ThemedActivity {
         else run.run();
     }
 
+    private String appVersionSummary() {
+        try {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            String name = info.versionName != null ? info.versionName : "?";
+            long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? info.getLongVersionCode() : info.versionCode;
+            return "v" + name + " (" + code + ")";
+        } catch (PackageManager.NameNotFoundException e) {
+            return "버전 확인 불가";
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private String appSigningFingerprint() {
+        try {
+            android.content.pm.Signature[] sigs;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(
+                    getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+                sigs = info.signingInfo != null ? info.signingInfo.getApkContentsSigners() : null;
+            } else {
+                android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(
+                    getPackageName(), PackageManager.GET_SIGNATURES);
+                sigs = info.signatures;
+            }
+            if (sigs == null || sigs.length == 0) return "-";
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray());
+            StringBuilder sb = new StringBuilder(16);
+            for (int i = 0; i < 8 && i < digest.length; i++) {
+                sb.append(String.format(java.util.Locale.ROOT, "%02X", digest[i] & 0xFF));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "-";
+        }
+    }
+
+    private void showAppInfoDialog() {
+        String detail = "앱 이름: 코드포켓\n"
+            + "버전: " + appVersionSummary() + "\n"
+            + "패키지: " + getPackageName() + "\n"
+            + "서명(SHA-256): " + appSigningFingerprint() + "...";
+        TextView tv = label(detail, 15, ink, false);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(24), dp(14), dp(24), dp(8));
+        showDialog(new AlertDialog.Builder(this)
+            .setTitle("앱 정보")
+            .setView(tv)
+            .setNeutralButton("업데이트 확인", (d, w) -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://github.com/6k5duh/barcode-read-creat-print/releases/latest")));
+                } catch (ActivityNotFoundException e) {
+                    toast("브라우저를 열 수 없습니다.");
+                }
+            })
+            .setPositiveButton("닫기", null).create());
+    }
+
     @Override protected void onDestroy() {
         clearExitBanner();
         if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
@@ -404,7 +462,8 @@ public class MainActivity extends ThemedActivity {
                 "프린터 선택 · " + current.shortName,
                 "ZT411 블루투스 기기 · " + (btName.isEmpty() ? "미선택" : btName),
                 "ZT411 라벨 크기 · " + spec.widthMm + "×" + spec.paperHeightMm + " (가로 " + spec.leftMm + "~" + spec.rightMm + "mm)",
-                "ZT411 테스트 출력 · 연결 진단"
+                "ZT411 테스트 출력 · 연결 진단",
+                "앱 정보 · " + appVersionSummary()
             };
             showDialog(new AlertDialog.Builder(this)
                 .setTitle("설정")
@@ -413,7 +472,8 @@ public class MainActivity extends ThemedActivity {
                     else if (which == 1) choosePrinter();
                     else if (which == 2) chooseBluetoothDevice();
                     else if (which == 3) zt411LabelDialog();
-                    else startZebraDiagnostic();
+                    else if (which == 4) startZebraDiagnostic();
+                    else showAppInfoDialog();
                 })
                 .setNegativeButton("닫기", null).create());
         });
