@@ -68,6 +68,11 @@ final class UsbPrintJob {
         List<byte[]> buildAll(int dpi) throws Exception;
     }
 
+    @FunctionalInterface
+    interface DiagnosticCallback {
+        void onResult(String report);
+    }
+
     private static final String PREFS = "printer";
     private static final int BROTHER_VID = 0x04f9, PT_D600_PID = 0x2074;
     private static final int ZEBRA_VID = 0x0a5f, ZT411_PID = 0x0172;
@@ -80,6 +85,8 @@ final class UsbPrintJob {
     private final BluetoothDevice btDevice;
     private final Printer printer;
     private final BatchJobBuilder jobBuilder;
+    private final ZebraZpl.LabelSpec diagnosticSpec;
+    private final DiagnosticCallback diagnosticCallback;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     static Printer selectedPrinter(Context context) {
@@ -286,6 +293,20 @@ final class UsbPrintJob {
 
     @SuppressLint("MissingPermission")
     static void startBatch(Context context, Printer printer, BatchJobBuilder jobBuilder) throws IOException {
+        startInternal(context, printer, jobBuilder, null, null);
+    }
+
+    /** Send a tiny text-only ZPL test label to ZT411 (USB or BT) and return a full connection diagnostic report. */
+    @SuppressLint("MissingPermission")
+    static void diagnoseZebra(Context context, Printer printer, ZebraZpl.LabelSpec spec,
+                              DiagnosticCallback callback) throws IOException {
+        if (!printer.isZebra()) throw new IOException("ZT411 프린터를 선택해 주세요.");
+        startInternal(context, printer, null, spec, callback);
+    }
+
+    @SuppressLint("MissingPermission")
+    private static void startInternal(Context context, Printer printer, BatchJobBuilder jobBuilder,
+                                      ZebraZpl.LabelSpec diagnosticSpec, DiagnosticCallback callback) throws IOException {
         if (printer == Printer.ZT411_BT) {
             if (!hasBluetoothPermission(context))
                 throw new IOException("블루투스 출력 권한을 허용해 주세요.");
@@ -298,7 +319,8 @@ final class UsbPrintJob {
                 throw new IOException("휴대폰 블루투스 설정에서 ZT411을 페어링한 뒤, 앱 설정에서 기기를 선택해 주세요.");
             if (!busy.compareAndSet(false, true))
                 throw new IOException("이미 출력 요청을 처리하고 있습니다.");
-            UsbPrintJob print = new UsbPrintJob(context.getApplicationContext(), null, null, target, printer, jobBuilder);
+            UsbPrintJob print = new UsbPrintJob(context.getApplicationContext(), null, null, target, printer,
+                jobBuilder, diagnosticSpec, callback);
             print.send();
             return;
         }
@@ -312,7 +334,8 @@ final class UsbPrintJob {
         UsbDevice device = printers.get(0);
         if (!busy.compareAndSet(false, true))
             throw new IOException("이미 출력 요청을 처리하고 있습니다.");
-        UsbPrintJob print = new UsbPrintJob(context.getApplicationContext(), manager, device, null, printer, jobBuilder);
+        UsbPrintJob print = new UsbPrintJob(context.getApplicationContext(), manager, device, null, printer,
+            jobBuilder, diagnosticSpec, callback);
         try {
             if (manager.hasPermission(device)) print.send();
             else print.requestAccess();
@@ -323,13 +346,16 @@ final class UsbPrintJob {
     }
 
     private UsbPrintJob(Context context, UsbManager manager, UsbDevice device, BluetoothDevice btDevice,
-                        Printer printer, BatchJobBuilder jobBuilder) {
+                        Printer printer, BatchJobBuilder jobBuilder,
+                        ZebraZpl.LabelSpec diagnosticSpec, DiagnosticCallback diagnosticCallback) {
         this.context = context;
         this.manager = manager;
         this.device = device;
         this.btDevice = btDevice;
         this.printer = printer;
         this.jobBuilder = jobBuilder;
+        this.diagnosticSpec = diagnosticSpec;
+        this.diagnosticCallback = diagnosticCallback;
     }
 
     private void requestAccess() {
@@ -371,20 +397,32 @@ final class UsbPrintJob {
 
     private void finish(String message) {
         busy.set(false);
-        main.post(() -> Toast.makeText(context, message, Toast.LENGTH_LONG).show());
+        if (diagnosticCallback != null) {
+            main.post(() -> diagnosticCallback.onResult(message));
+        } else {
+            main.post(() -> Toast.makeText(context, message, Toast.LENGTH_LONG).show());
+        }
     }
 
     private void send() {
-        String startMsg = printer.bluetooth
-            ? "ZT411 블루투스 연결 및 상태를 확인하고 있습니다."
-            : printer.shortName + " 출력 상태를 확인하고 있습니다.";
+        String startMsg = diagnosticCallback != null
+            ? printer.shortName + " 연결 진단 및 테스트 출력을 시작합니다."
+            : (printer.bluetooth
+                ? "ZT411 블루투스 연결 및 상태를 확인하고 있습니다."
+                : printer.shortName + " 출력 상태를 확인하고 있습니다.");
         main.post(() -> Toast.makeText(context, startMsg, Toast.LENGTH_SHORT).show());
         new Thread(() -> {
             try {
                 String message;
-                if (printer == Printer.ZT411_BT) message = transferZebraBluetooth();
-                else if (printer == Printer.ZT411) message = transferZebra();
-                else message = transferBrother();
+                if (diagnosticCallback != null) {
+                    message = printer == Printer.ZT411_BT ? runBluetoothDiagnostic() : runUsbDiagnostic();
+                } else if (printer == Printer.ZT411_BT) {
+                    message = transferZebraBluetooth();
+                } else if (printer == Printer.ZT411) {
+                    message = transferZebra();
+                } else {
+                    message = transferBrother();
+                }
                 finish(message);
             } catch (IOException | IllegalArgumentException e) {
                 finish(e.getMessage());
@@ -400,20 +438,7 @@ final class UsbPrintJob {
     private String transferZebraBluetooth() throws Exception {
         BluetoothSocket socket = null;
         try {
-            try {
-                socket = btDevice.createRfcommSocketToServiceRecord(SPP_UUID);
-                socket.connect();
-            } catch (IOException firstErr) {
-                if (socket != null) {
-                    try { socket.close(); } catch (IOException ignored) {}
-                }
-                socket = btDevice.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
-                try {
-                    socket.connect();
-                } catch (IOException secondErr) {
-                    throw new IOException("ZT411 블루투스에 연결할 수 없습니다. 전원·거리·페어링 상태를 확인해 주세요.");
-                }
-            }
+            socket = openBluetoothSocket();
             InputStream in = socket.getInputStream();
             OutputStream out = socket.getOutputStream();
             drainStream(in);
@@ -423,6 +448,7 @@ final class UsbPrintJob {
 
             writeStream(out, "~HI\r\n".getBytes(StandardCharsets.US_ASCII));
             String hi = readZebraStreamResponse(in, 1, 2500);
+            drainStream(in);
             int parsedDpi = ZebraZpl.parseDpiFromHostId(hi);
             if (parsedDpi > 0) {
                 dpi = parsedDpi;
@@ -430,6 +456,7 @@ final class UsbPrintJob {
             }
             writeStream(out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
             String hs = readZebraStreamResponse(in, 3, 2500);
+            drainStream(in);
             ZebraZpl.HostStatus status = ZebraZpl.parseHostStatus(hs);
             if (status != null) {
                 statusSupported = true;
@@ -443,11 +470,12 @@ final class UsbPrintJob {
             }
             String dpiLabel = (dpiDetected ? "" : "기본 ") + dpi + " dpi";
             if (statusSupported) {
-                SystemClock.sleep(250);
+                SystemClock.sleep(300);
                 long end = SystemClock.elapsedRealtime() + 15000L + (jobs.size() - 1) * 5000L;
                 while (SystemClock.elapsedRealtime() < end) {
                     writeStream(out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
                     ZebraZpl.HostStatus next = ZebraZpl.parseHostStatus(readZebraStreamResponse(in, 3, 2000));
+                    drainStream(in);
                     if (next == null) break;
                     String err = next.errorMessage();
                     if (err != null) throw new IOException(err);
@@ -457,12 +485,34 @@ final class UsbPrintJob {
                     SystemClock.sleep(150);
                 }
             } else {
-                SystemClock.sleep(350);
+                SystemClock.sleep(400);
             }
             return "ZT411 BT (" + dpiLabel + ")로 라벨 " + jobs.size() + "장을 전송했습니다.";
         } finally {
             if (socket != null) {
                 try { socket.close(); } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private BluetoothSocket openBluetoothSocket() throws IOException {
+        BluetoothSocket socket = null;
+        try {
+            socket = btDevice.createRfcommSocketToServiceRecord(SPP_UUID);
+            socket.connect();
+            return socket;
+        } catch (IOException firstErr) {
+            if (socket != null) {
+                try { socket.close(); } catch (IOException ignored) {}
+            }
+            socket = btDevice.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
+            try {
+                socket.connect();
+                return socket;
+            } catch (IOException secondErr) {
+                try { socket.close(); } catch (IOException ignored) {}
+                throw new IOException("ZT411 블루투스에 연결할 수 없습니다. 전원·거리·페어링 상태를 확인해 주세요.");
             }
         }
     }
@@ -488,12 +538,13 @@ final class UsbPrintJob {
         long end = SystemClock.elapsedRealtime() + timeoutMs;
         byte[] chunk = new byte[512];
         StringBuilder sb = new StringBuilder();
+        boolean seenStx = false;
         int etxCount = 0;
         int nlCount = 0;
         while (SystemClock.elapsedRealtime() < end) {
             int avail = in.available();
             if (avail <= 0) {
-                if (sb.length() > 0 && (etxCount >= expectedEtx || nlCount >= expectedEtx)) break;
+                if (isZebraResponseComplete(sb.length(), seenStx, etxCount, nlCount, expectedEtx)) break;
                 SystemClock.sleep(30);
                 continue;
             }
@@ -501,13 +552,20 @@ final class UsbPrintJob {
             if (n <= 0) break;
             for (int i = 0; i < n; i++) {
                 int ch = chunk[i] & 0xFF;
+                if (ch == 0x02) seenStx = true;
                 if (ch == 0x03) etxCount++;
                 if (ch == '\n') nlCount++;
                 sb.append((char) ch);
             }
-            if (etxCount >= expectedEtx || nlCount >= expectedEtx) break;
+            if (isZebraResponseComplete(sb.length(), seenStx, etxCount, nlCount, expectedEtx)) break;
         }
         return sb.toString();
+    }
+
+    private static boolean isZebraResponseComplete(int length, boolean seenStx, int etxCount, int nlCount, int expectedEtx) {
+        if (length <= 0) return false;
+        if (seenStx || etxCount > 0) return etxCount >= expectedEtx;
+        return nlCount >= expectedEtx;
     }
 
     private String transferBrother() throws Exception {
@@ -547,89 +605,287 @@ final class UsbPrintJob {
         }
     }
 
+    private static final class ZebraUsbChannel {
+        final UsbInterface intf;
+        final UsbEndpoint in;
+        final UsbEndpoint out;
+        final boolean hasAltSettings;
+
+        ZebraUsbChannel(UsbInterface intf, UsbEndpoint in, UsbEndpoint out, boolean hasAltSettings) {
+            this.intf = intf;
+            this.in = in;
+            this.out = out;
+            this.hasAltSettings = hasAltSettings;
+        }
+    }
+
+    private static ZebraUsbChannel selectZebraInterface(UsbDevice device) {
+        UsbInterface bestIntf = null;
+        UsbEndpoint bestIn = null, bestOut = null;
+        int bestScore = -1;
+        for (int i = 0; i < device.getInterfaceCount(); i++) {
+            UsbInterface port = device.getInterface(i);
+            UsbEndpoint epIn = null, epOut = null;
+            for (int j = 0; j < port.getEndpointCount(); j++) {
+                UsbEndpoint ep = port.getEndpoint(j);
+                if (ep.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
+                if (ep.getDirection() == UsbConstants.USB_DIR_IN && epIn == null) epIn = ep;
+                if (ep.getDirection() == UsbConstants.USB_DIR_OUT && epOut == null) epOut = ep;
+            }
+            if (epOut == null) continue;
+            int score = 0;
+            if (port.getInterfaceClass() == UsbConstants.USB_CLASS_PRINTER) {
+                score += 100;
+                if (port.getInterfaceProtocol() == 2) score += 20; // Bidirectional printer protocol
+            }
+            if (epIn != null) score += 50;
+            if (score > bestScore) {
+                bestScore = score;
+                bestIntf = port;
+                bestIn = epIn;
+                bestOut = epOut;
+            }
+        }
+        if (bestIntf == null) return null;
+        int sameIdCount = 0;
+        for (int i = 0; i < device.getInterfaceCount(); i++) {
+            if (device.getInterface(i).getId() == bestIntf.getId()) sameIdCount++;
+        }
+        return new ZebraUsbChannel(bestIntf, bestIn, bestOut, sameIdCount > 1 || bestIntf.getAlternateSetting() != 0);
+    }
+
     private String transferZebra() throws Exception {
         UsbDeviceConnection connection = manager.openDevice(device);
         try {
             if (connection == null) throw new IOException("ZT411 USB 연결을 열 수 없습니다.");
-            UsbInterface chosen = null;
-            UsbEndpoint in = null, out = null;
-            for (int pass = 0; pass < 2 && chosen == null; pass++) {
-                for (int i = 0; i < device.getInterfaceCount(); i++) {
-                    UsbInterface port = device.getInterface(i);
-                    if (pass == 0 && port.getInterfaceClass() != UsbConstants.USB_CLASS_PRINTER) continue;
-                    UsbEndpoint epIn = null, epOut = null;
-                    for (int j = 0; j < port.getEndpointCount(); j++) {
-                        UsbEndpoint ep = port.getEndpoint(j);
-                        if (ep.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
-                        if (ep.getDirection() == UsbConstants.USB_DIR_IN) epIn = ep; else epOut = ep;
-                    }
-                    if (epOut != null) {
-                        chosen = port;
-                        in = epIn;
-                        out = epOut;
-                        break;
-                    }
-                }
-            }
-            if (chosen == null || out == null)
-                throw new IOException("ZT411 USB 인쇄 인터페이스를 찾지 못했습니다.");
-            if (!connection.claimInterface(chosen, true))
+            ZebraUsbChannel ch = selectZebraInterface(device);
+            if (ch == null) throw new IOException("ZT411 USB 인쇄 인터페이스를 찾지 못했습니다.");
+            if (!connection.claimInterface(ch.intf, true))
                 throw new IOException("다른 앱의 프린터 연결을 종료한 후 다시 시도해 주세요.");
             try {
+                if (ch.hasAltSettings) connection.setInterface(ch.intf);
                 int dpi = ZebraZpl.DEFAULT_DPI;
                 boolean dpiDetected = false;
                 boolean statusSupported = false;
-                if (in != null) {
-                    drainIn(connection, in);
-                    write(connection, out, "~HI\r\n".getBytes(StandardCharsets.US_ASCII));
-                    String hi = readZebraResponse(connection, in, 1, 2000);
+                if (ch.in != null) {
+                    drainIn(connection, ch.in);
+                    writeZebraUsb(connection, ch.out, "~HI\r\n".getBytes(StandardCharsets.US_ASCII));
+                    String hi = readZebraResponse(connection, ch.in, 1, 2000);
+                    drainIn(connection, ch.in);
                     int parsedDpi = ZebraZpl.parseDpiFromHostId(hi);
                     if (parsedDpi > 0) {
                         dpi = parsedDpi;
                         dpiDetected = true;
                     }
-                    write(connection, out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
-                    String hs = readZebraResponse(connection, in, 3, 2000);
+                    writeZebraUsb(connection, ch.out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
+                    String hs = readZebraResponse(connection, ch.in, 3, 2000);
+                    drainIn(connection, ch.in);
                     ZebraZpl.HostStatus status = ZebraZpl.parseHostStatus(hs);
                     if (status != null) {
                         statusSupported = true;
                         String err = status.errorMessage();
                         if (err != null) throw new IOException(err);
                     }
+                    SystemClock.sleep(40);
                 }
                 List<byte[]> jobs = jobBuilder.buildAll(dpi);
                 if (jobs == null || jobs.isEmpty()) throw new IOException("출력할 라벨이 없습니다.");
                 for (int idx = 0; idx < jobs.size(); idx++) {
-                    write(connection, out, jobs.get(idx));
+                    writeZebraUsb(connection, ch.out, jobs.get(idx));
                 }
+                long sentAt = SystemClock.elapsedRealtime();
                 String dpiLabel = (dpiDetected ? "" : "기본 ") + dpi + " dpi";
-                if (in != null && statusSupported) {
-                    SystemClock.sleep(200);
-                    long end = SystemClock.elapsedRealtime() + 15000L + (jobs.size() - 1) * 5000L;
+                if (ch.in != null && statusSupported) {
+                    SystemClock.sleep(400);
+                    long end = sentAt + 15000L + (jobs.size() - 1) * 5000L;
+                    boolean sawBusy = false;
                     while (SystemClock.elapsedRealtime() < end) {
-                        write(connection, out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
-                        ZebraZpl.HostStatus status = ZebraZpl.parseHostStatus(readZebraResponse(connection, in, 3, 1500));
+                        writeZebraUsb(connection, ch.out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
+                        ZebraZpl.HostStatus status = ZebraZpl.parseHostStatus(readZebraResponse(connection, ch.in, 3, 1500));
+                        drainIn(connection, ch.in);
                         if (status == null) break;
                         String err = status.errorMessage();
                         if (err != null) throw new IOException(err);
-                        if (status.idle()) {
+                        if (!status.idle()) {
+                            sawBusy = true;
+                        } else if (sawBusy || SystemClock.elapsedRealtime() - sentAt >= 1200L) {
                             return "ZT411 (" + dpiLabel + ")이 라벨 " + jobs.size() + "장 출력을 완료했습니다.";
                         }
                         SystemClock.sleep(150);
                     }
+                } else {
+                    SystemClock.sleep(800);
                 }
                 return "ZT411 (" + dpiLabel + ")로 라벨 " + jobs.size() + "장을 전송했습니다.";
             } finally {
-                connection.releaseInterface(chosen);
+                if (ch.in != null) drainIn(connection, ch.in);
+                connection.releaseInterface(ch.intf);
             }
         } finally {
             if (connection != null) connection.close();
         }
     }
 
+    private static byte[] buildDiagnosticZpl(ZebraZpl.LabelSpec spec, int dpi, String transport) {
+        int pw = ZebraZpl.mmToDots(spec.widthMm, dpi);
+        int ll = ZebraZpl.mmToDots(spec.paperHeightMm, dpi);
+        int ox = ZebraZpl.mmToOffsetDots(spec.leftMm, dpi) + ZebraZpl.mmToOffsetDots(3, dpi);
+        int oy = ZebraZpl.mmToOffsetDots(4, dpi);
+        String orient = spec.rotate90 ? "R" : "N";
+        int fontH = Math.max(24, ZebraZpl.mmToDots(3.5, dpi));
+        String zpl = String.format(Locale.ROOT,
+            "^XA\r\n^PW%d\r\n^LL%d\r\n^LH0,0\r\n^FO%d,%d^A0%s,%d,%d^FDZT411 %s %ddpi OK^FS\r\n^PQ1\r\n^XZ\r\n",
+            pw, ll, ox, oy, orient, fontH, fontH, transport, dpi);
+        return zpl.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static String printableAscii(String s) {
+        if (s == null || s.isEmpty()) return "(응답 없음)";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == 0x02) sb.append("<STX>");
+            else if (c == 0x03) sb.append("<ETX>");
+            else if (c == '\r') sb.append("\\r");
+            else if (c == '\n') sb.append("\\n");
+            else if (c >= 0x20 && c < 0x7F) sb.append(c);
+            else sb.append(String.format(Locale.ROOT, "<%02X>", (int) c));
+        }
+        return sb.toString();
+    }
+
+    private String runUsbDiagnostic() throws Exception {
+        StringBuilder log = new StringBuilder();
+        log.append("[ZT411 USB 진단]\n");
+        log.append(String.format(Locale.ROOT, "장치: %04X:%04X (%s / %s)\n",
+            device.getVendorId(), device.getProductId(),
+            device.getManufacturerName() == null ? "-" : device.getManufacturerName(),
+            device.getProductName() == null ? "-" : device.getProductName()));
+        log.append("인터페이스 수: ").append(device.getInterfaceCount()).append('\n');
+        for (int i = 0; i < device.getInterfaceCount(); i++) {
+            UsbInterface p = device.getInterface(i);
+            log.append(String.format(Locale.ROOT, "  [%d] id=%d alt=%d cls=%d sub=%d proto=%d eps=%d\n",
+                i, p.getId(), p.getAlternateSetting(), p.getInterfaceClass(),
+                p.getInterfaceSubclass(), p.getInterfaceProtocol(), p.getEndpointCount()));
+        }
+        UsbDeviceConnection connection = manager.openDevice(device);
+        if (connection == null) {
+            log.append("결과: openDevice() 실패\n");
+            return log.toString();
+        }
+        try {
+            ZebraUsbChannel ch = selectZebraInterface(device);
+            if (ch == null) {
+                log.append("결과: Bulk OUT 인터페이스를 찾지 못함\n");
+                return log.toString();
+            }
+            log.append(String.format(Locale.ROOT, "선택: id=%d alt=%d OUT=0x%02X(max=%d) IN=%s\n",
+                ch.intf.getId(), ch.intf.getAlternateSetting(),
+                ch.out.getAddress(), ch.out.getMaxPacketSize(),
+                ch.in == null ? "없음" : String.format(Locale.ROOT, "0x%02X(max=%d)", ch.in.getAddress(), ch.in.getMaxPacketSize())));
+            boolean claimed = connection.claimInterface(ch.intf, true);
+            log.append("claimInterface: ").append(claimed).append('\n');
+            if (!claimed) return log.toString();
+            try {
+                if (ch.hasAltSettings) {
+                    boolean setOk = connection.setInterface(ch.intf);
+                    log.append("setInterface: ").append(setOk).append('\n');
+                }
+                byte[] portStatus = new byte[1];
+                int psLen = connection.controlTransfer(0xA1, 1, 0, ch.intf.getId(), portStatus, 1, 500);
+                if (psLen == 1) {
+                    int ps = portStatus[0] & 0xFF;
+                    log.append(String.format(Locale.ROOT, "포트상태: 0x%02X (paperEmpty=%b select=%b notErr=%b)\n",
+                        ps, (ps & 0x20) != 0, (ps & 0x10) != 0, (ps & 0x08) != 0));
+                } else {
+                    log.append("포트상태: 미지원(").append(psLen).append(")\n");
+                }
+                int dpi = ZebraZpl.DEFAULT_DPI;
+                if (ch.in != null) {
+                    drainIn(connection, ch.in);
+                    writeZebraUsb(connection, ch.out, "~HI\r\n".getBytes(StandardCharsets.US_ASCII));
+                    String hi = readZebraResponse(connection, ch.in, 1, 2000);
+                    drainIn(connection, ch.in);
+                    int parsed = ZebraZpl.parseDpiFromHostId(hi);
+                    if (parsed > 0) dpi = parsed;
+                    log.append("~HI: ").append(printableAscii(hi)).append(" -> DPI=").append(dpi).append('\n');
+
+                    writeZebraUsb(connection, ch.out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
+                    String hs = readZebraResponse(connection, ch.in, 3, 2000);
+                    drainIn(connection, ch.in);
+                    ZebraZpl.HostStatus st = ZebraZpl.parseHostStatus(hs);
+                    log.append("~HS(전): ").append(st == null ? printableAscii(hs)
+                        : String.format(Locale.ROOT, "pause=%b head=%b paper=%b ribbon=%b buf=%d rem=%d",
+                            st.paused, st.headUp, st.paperOut, st.ribbonOut, st.formatsInBuffer, st.labelsRemaining)).append('\n');
+                    SystemClock.sleep(40);
+                }
+                byte[] testZpl = buildDiagnosticZpl(diagnosticSpec, dpi, "USB");
+                int chunks = writeZebraUsb(connection, ch.out, testZpl);
+                log.append("테스트 ZPL 전송: ").append(testZpl.length).append(" bytes (").append(chunks).append(" chunks)\n");
+                SystemClock.sleep(800);
+                if (ch.in != null) {
+                    writeZebraUsb(connection, ch.out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
+                    String hsAfter = readZebraResponse(connection, ch.in, 3, 1500);
+                    drainIn(connection, ch.in);
+                    ZebraZpl.HostStatus st = ZebraZpl.parseHostStatus(hsAfter);
+                    log.append("~HS(후): ").append(st == null ? printableAscii(hsAfter)
+                        : String.format(Locale.ROOT, "pause=%b head=%b paper=%b ribbon=%b buf=%d rem=%d",
+                            st.paused, st.headUp, st.paperOut, st.ribbonOut, st.formatsInBuffer, st.labelsRemaining)).append('\n');
+                }
+                log.append("완료: 프린터에서 'ZT411 USB OK' 테스트 라벨이 출력되었는지 확인해 주세요.");
+                return log.toString();
+            } finally {
+                if (ch.in != null) drainIn(connection, ch.in);
+                connection.releaseInterface(ch.intf);
+            }
+        } finally {
+            connection.close();
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private String runBluetoothDiagnostic() throws Exception {
+        StringBuilder log = new StringBuilder();
+        log.append("[ZT411 블루투스 진단]\n");
+        log.append("기기: ").append(btDevice.getName()).append(" (").append(btDevice.getAddress()).append(")\n");
+        BluetoothSocket socket = null;
+        try {
+            socket = openBluetoothSocket();
+            InputStream in = socket.getInputStream();
+            OutputStream out = socket.getOutputStream();
+            drainStream(in);
+            int dpi = ZebraZpl.DEFAULT_DPI;
+            writeStream(out, "~HI\r\n".getBytes(StandardCharsets.US_ASCII));
+            String hi = readZebraStreamResponse(in, 1, 2500);
+            drainStream(in);
+            int parsed = ZebraZpl.parseDpiFromHostId(hi);
+            if (parsed > 0) dpi = parsed;
+            log.append("~HI: ").append(printableAscii(hi)).append(" -> DPI=").append(dpi).append('\n');
+
+            writeStream(out, "~HS\r\n".getBytes(StandardCharsets.US_ASCII));
+            String hs = readZebraStreamResponse(in, 3, 2500);
+            drainStream(in);
+            ZebraZpl.HostStatus st = ZebraZpl.parseHostStatus(hs);
+            log.append("~HS(전): ").append(st == null ? printableAscii(hs)
+                : String.format(Locale.ROOT, "pause=%b head=%b paper=%b ribbon=%b buf=%d rem=%d",
+                    st.paused, st.headUp, st.paperOut, st.ribbonOut, st.formatsInBuffer, st.labelsRemaining)).append('\n');
+
+            byte[] testZpl = buildDiagnosticZpl(diagnosticSpec, dpi, "BT");
+            writeStream(out, testZpl);
+            log.append("테스트 ZPL 전송: ").append(testZpl.length).append(" bytes\n");
+            SystemClock.sleep(600);
+            log.append("완료: 프린터에서 'ZT411 BT OK' 테스트 라벨이 출력되었는지 확인해 주세요.");
+            return log.toString();
+        } finally {
+            if (socket != null) {
+                try { socket.close(); } catch (IOException ignored) {}
+            }
+        }
+    }
+
     private static void drainIn(UsbDeviceConnection c, UsbEndpoint in) {
         byte[] buf = new byte[512];
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 6; i++) {
             int n = c.bulkTransfer(in, buf, buf.length, 40);
             if (n <= 0) break;
         }
@@ -637,27 +893,52 @@ final class UsbPrintJob {
 
     private static String readZebraResponse(UsbDeviceConnection c, UsbEndpoint in, int expectedEtx, int timeoutMs) {
         long end = SystemClock.elapsedRealtime() + timeoutMs;
-        byte[] chunk = new byte[512];
+        byte[] chunk = new byte[Math.max(512, in.getMaxPacketSize())];
         StringBuilder sb = new StringBuilder();
+        boolean seenStx = false;
         int etxCount = 0;
         int nlCount = 0;
         while (SystemClock.elapsedRealtime() < end) {
             int remaining = (int) Math.min(300, Math.max(20, end - SystemClock.elapsedRealtime()));
             int n = c.bulkTransfer(in, chunk, chunk.length, remaining);
             if (n <= 0) {
-                if (sb.length() > 0 && (etxCount >= expectedEtx || nlCount >= expectedEtx)) break;
+                if (isZebraResponseComplete(sb.length(), seenStx, etxCount, nlCount, expectedEtx)) break;
                 SystemClock.sleep(30);
                 continue;
             }
             for (int i = 0; i < n; i++) {
                 int ch = chunk[i] & 0xFF;
+                if (ch == 0x02) seenStx = true;
                 if (ch == 0x03) etxCount++;
                 if (ch == '\n') nlCount++;
                 sb.append((char) ch);
             }
-            if (etxCount >= expectedEtx || nlCount >= expectedEtx) break;
+            if (isZebraResponseComplete(sb.length(), seenStx, etxCount, nlCount, expectedEtx)) break;
         }
         return sb.toString();
+    }
+
+    /** Write Zebra USB data in small offset-0 chunks aligned to maxPacketSize, with short-packet termination. */
+    private static int writeZebraUsb(UsbDeviceConnection c, UsbEndpoint out, byte[] data) throws IOException {
+        int maxPacket = Math.max(64, out.getMaxPacketSize());
+        int chunkLimit = Math.min(4096, Math.max(maxPacket, (1024 / maxPacket) * maxPacket));
+        byte[] buf = new byte[chunkLimit];
+        int chunks = 0;
+        for (int pos = 0; pos < data.length; ) {
+            int len = Math.min(chunkLimit, data.length - pos);
+            System.arraycopy(data, pos, buf, 0, len);
+            int n = c.bulkTransfer(out, buf, len, 5000);
+            if (n <= 0) throw new IOException("USB 전송이 중단됐습니다. 다시 누르기 전에 출력물을 확인해 주세요.");
+            pos += n;
+            chunks++;
+            if (pos < data.length) SystemClock.sleep(2);
+        }
+        if (data.length > 0 && (data.length % maxPacket) == 0) {
+            byte[] flush = new byte[]{'\r', '\n'};
+            c.bulkTransfer(out, flush, flush.length, 2000);
+            chunks++;
+        }
+        return chunks;
     }
 
     private static void write(UsbDeviceConnection c, UsbEndpoint out, byte[] data) throws IOException {

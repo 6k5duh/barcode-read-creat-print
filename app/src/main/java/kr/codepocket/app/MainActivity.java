@@ -220,6 +220,50 @@ public class MainActivity extends ThemedActivity {
         }
     }
 
+    private void startZebraDiagnostic() {
+        UsbPrintJob.Printer current = UsbPrintJob.selectedPrinter(this);
+        if (current.isZebra()) {
+            runZebraDiagnosticFor(current);
+            return;
+        }
+        String[] modes = {UsbPrintJob.Printer.ZT411.displayName, UsbPrintJob.Printer.ZT411_BT.displayName};
+        showDialog(new AlertDialog.Builder(this)
+            .setTitle("ZT411 진단 방식 선택")
+            .setItems(modes, (d, which) -> runZebraDiagnosticFor(which == 0
+                ? UsbPrintJob.Printer.ZT411 : UsbPrintJob.Printer.ZT411_BT))
+            .setNegativeButton("취소", null).create());
+    }
+
+    private void runZebraDiagnosticFor(UsbPrintJob.Printer target) {
+        final ZebraZpl.LabelSpec spec = UsbPrintJob.zt411LabelSpec(this);
+        Runnable run = () -> {
+            try {
+                UsbPrintJob.diagnoseZebra(this, target, spec, report -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    TextView tv = label(report, 13, ink, false);
+                    tv.setTypeface(Typeface.MONOSPACE);
+                    tv.setTextIsSelectable(true);
+                    tv.setPadding(dp(20), dp(12), dp(20), dp(8));
+                    ScrollView scroll = new ScrollView(this);
+                    scroll.addView(tv);
+                    showDialog(new AlertDialog.Builder(this)
+                        .setTitle(target.shortName + " 진단 결과")
+                        .setView(scroll)
+                        .setNeutralButton("복사", (d, w) -> {
+                            ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+                                .setPrimaryClip(ClipData.newPlainText("ZT411 진단", report));
+                            toast("진단 결과를 복사했습니다.");
+                        })
+                        .setPositiveButton("닫기", null).create());
+                });
+            } catch (IOException e) {
+                toast(e.getMessage());
+            }
+        };
+        if (target.bluetooth) withBluetoothPermission(run);
+        else run.run();
+    }
+
     @Override protected void onDestroy() {
         clearExitBanner();
         if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
@@ -359,7 +403,8 @@ public class MainActivity extends ThemedActivity {
                 "화면 모드",
                 "프린터 선택 · " + current.shortName,
                 "ZT411 블루투스 기기 · " + (btName.isEmpty() ? "미선택" : btName),
-                "ZT411 라벨 크기 · " + spec.widthMm + "×" + spec.paperHeightMm + " (가로 " + spec.leftMm + "~" + spec.rightMm + "mm)"
+                "ZT411 라벨 크기 · " + spec.widthMm + "×" + spec.paperHeightMm + " (가로 " + spec.leftMm + "~" + spec.rightMm + "mm)",
+                "ZT411 테스트 출력 · 연결 진단"
             };
             showDialog(new AlertDialog.Builder(this)
                 .setTitle("설정")
@@ -367,7 +412,8 @@ public class MainActivity extends ThemedActivity {
                     if (which == 0) chooseTheme();
                     else if (which == 1) choosePrinter();
                     else if (which == 2) chooseBluetoothDevice();
-                    else zt411LabelDialog();
+                    else if (which == 3) zt411LabelDialog();
+                    else startZebraDiagnostic();
                 })
                 .setNegativeButton("닫기", null).create());
         });
